@@ -1,13 +1,17 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Field, ListState, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import { getClassesFn } from "@/lib/lms-fns";
 import { getAttendanceFn, getClassStudentsFn, markAttendanceFn } from "@/lib/portal-fns";
+import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
 import { cn, formatDatePK, todayPK } from "@/lib/utils";
 import type { AttendanceRow } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/attendance")({
+  beforeLoad: () => {
+    if (!LMS_KEEPS_SCHOOL_RECORDS) throw redirect({ to: "/dashboard" });
+  },
   component: AttendancePage,
 });
 

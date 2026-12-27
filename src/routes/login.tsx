@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { BookOpen, GraduationCap, ShieldCheck, Users, ArrowRight, Eye, EyeOff } from "lucide-react";
@@ -21,6 +21,9 @@ function LoginPage() {
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // On a slow phone the button can be tapped before the page works: the form would only reload
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -71,8 +74,7 @@ function LoginPage() {
           </h2>
           <p className="text-blue-100/85 text-base leading-relaxed">
             Access video lectures, PDF notes, homework submissions, timed MCQ quizzes, live
-            Zoom/Meet classes, attendance, results, and fee status — built for our entire
-            academic community.
+            Zoom/Meet classes and answers to your questions, in one place.
           </p>
 
           <div className="grid grid-cols-2 gap-3 pt-2">
@@ -168,7 +170,7 @@ function LoginPage() {
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || !ready}
                 className="w-full h-11 rounded-xl bg-academy-navy hover:bg-academy-navy-light text-white font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
               >
                 {loading ? "Signing in..." : "Sign In"}

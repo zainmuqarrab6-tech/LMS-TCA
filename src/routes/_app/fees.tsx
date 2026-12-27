@@ -4,12 +4,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { Field, ListState, Modal, PageTitle, inputCls, primaryBtn, save } from "@/components/ui";
 import { createFeeVoucherFn, getDirectoryUsersFn, getFeeVouchersFn, receiveFeeFn } from "@/lib/portal-fns";
+import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
 import { addDaysPK, formatCurrencyPKR, formatDatePK, todayPK } from "@/lib/utils";
 import type { FeeVoucherRow } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/fees")({
   beforeLoad: ({ context }) => {
-    if (context.user.role === "teacher") throw redirect({ to: "/dashboard" });
+    if (!LMS_KEEPS_SCHOOL_RECORDS || context.user.role === "teacher") throw redirect({ to: "/dashboard" });
   },
   component: FeesPage,
 });

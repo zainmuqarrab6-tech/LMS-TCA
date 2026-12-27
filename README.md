@@ -25,6 +25,7 @@ If the admin password is lost: set a new `ADMIN_PASSWORD` and `ADMIN_PASSWORD_RE
 `npm run db:seed` adds demo data to a test database. It refuses to run with `NODE_ENV=production`.
 
 ## Rules in the code
+- Attendance, exam results and monthly fees are kept in the Academy portal only. `src/lib/features.ts` turns these pages on for a customer without that portal.
 - Every server function checks who asks: `src/lib/server/access.ts` decides which classes a person may open. A class with a paid batch opens only after the payment is approved.
 - Dates are stored and shown in Pakistan time.
 - Nobody is marked present automatically.

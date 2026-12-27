@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { ListState } from "@/components/ui";
 import { getDashboardSummaryFn } from "@/lib/auth-fns";
+import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
 import { formatCurrencyPKR, formatDateTimePK } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/dashboard")({
@@ -51,10 +52,10 @@ function DashboardPage() {
               Welcome back, {user.name.split(" ")[0]}!
             </h1>
             <p className="text-blue-100/85 text-sm mt-1">
-              {user.role === "admin" && "Manage classes, faculty, students, fees, and campus updates."}
+              {user.role === "admin" && "Manage classes, faculty, students, lectures and announcements."}
               {user.role === "teacher" && "Upload lectures & notes, grade homework, run quizzes, and teach live."}
               {user.role === "student" && `${user.className || "Student"} — stay on top of lectures, quizzes, and deadlines.`}
-              {user.role === "parent" && "Read-only overview of your children's attendance, results, classes, and fee status."}
+              {user.role === "parent" && "Read-only overview of your children's lectures, assignments and quizzes."}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -89,7 +90,7 @@ function DashboardPage() {
             icon={Users}
             tone="blue"
           />
-        ) : (
+        ) : LMS_KEEPS_SCHOOL_RECORDS && (
           <StatCard
             label="Attendance"
             value={
@@ -109,7 +110,7 @@ function DashboardPage() {
           icon={ClipboardList}
           tone="gold"
         />
-        {user.role === "student" || user.role === "parent" ? (
+        {user.role === "student" || user.role === "parent" ? LMS_KEEPS_SCHOOL_RECORDS && (
           <StatCard
             label="Pending Fees"
             value={!stats ? "…" : formatCurrencyPKR(stats?.unpaidFeeTotal ?? 0)}

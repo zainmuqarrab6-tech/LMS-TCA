@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { Field, Modal, inputCls, primaryBtn, save } from "@/components/ui";
 import { changeMyPasswordFn, getCurrentUserFn, logoutFn } from "@/lib/auth-fns";
+import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
 import { cn, initials } from "@/lib/utils";
 import type { SessionUser } from "@/lib/types";
 
@@ -45,6 +46,7 @@ interface NavItem {
   label: string;
   icon: typeof LayoutDashboard;
   roles?: SessionUser["role"][];
+  schoolRecord?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -54,9 +56,9 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/assignments", label: "Assignments", icon: ClipboardList },
   { to: "/quizzes", label: "Quizzes & MCQs", icon: Timer },
   { to: "/live-classes", label: "Live Classes", icon: Video },
-  { to: "/attendance", label: "Attendance", icon: CalendarCheck },
-  { to: "/results", label: "Marks & Results", icon: GraduationCap },
-  { to: "/fees", label: "Fee Status", icon: Receipt, roles: ["admin", "student", "parent"] },
+  { to: "/attendance", label: "Attendance", icon: CalendarCheck, schoolRecord: true },
+  { to: "/results", label: "Marks & Results", icon: GraduationCap, schoolRecord: true },
+  { to: "/fees", label: "Fee Status", icon: Receipt, schoolRecord: true, roles: ["admin", "student", "parent"] },
   { to: "/announcements", label: "Announcements", icon: Megaphone },
   { to: "/doubts", label: "Questions", icon: MessageSquare },
   { to: "/admin", label: "Admin Setup", icon: Settings, roles: ["admin"] },
@@ -75,7 +77,10 @@ function AppShellLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
 
-  const visibleNav = NAV_ITEMS.filter((item) => !item.roles || item.roles.includes(user.role));
+  const visibleNav = NAV_ITEMS.filter(
+    (item) =>
+      (!item.roles || item.roles.includes(user.role)) && (LMS_KEEPS_SCHOOL_RECORDS || !item.schoolRecord),
+  );
 
   async function handleLogout() {
     // A full page load also forgets everything this person has seen

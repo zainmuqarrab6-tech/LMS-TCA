@@ -1,13 +1,17 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { Field, ListState, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import { getSubjectsFn } from "@/lib/lms-fns";
 import { getClassStudentsFn, getExamMarksFn, saveExamMarksFn } from "@/lib/portal-fns";
+import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
 import { formatDatePK, todayPK } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/results")({
+  beforeLoad: () => {
+    if (!LMS_KEEPS_SCHOOL_RECORDS) throw redirect({ to: "/dashboard" });
+  },
   component: ResultsPage,
 });
 
