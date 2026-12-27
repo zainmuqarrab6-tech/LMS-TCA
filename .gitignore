@@ -11,3 +11,4 @@ dist
 .DS_Store
 uploads/*
 !uploads/.gitkeep
+database/seed.sql
