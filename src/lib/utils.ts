@@ -6,50 +6,91 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-// Convert YouTube / Vimeo links into safe embed URLs for the lecture player
-export function toVideoEmbedUrl(rawUrl: string | null | undefined): string | null {
-  if (!rawUrl) return null;
+// Extract video provider & safe embed URL (no share/related-video clutter)
+export function parseVideoSource(rawUrl: string | null | undefined): {
+  provider: "youtube" | "vimeo" | "drive" | "none";
+  youtubeId: string | null;
+  embedUrl: string | null;
+} {
+  if (!rawUrl) return { provider: "none", youtubeId: null, embedUrl: null };
   const url = rawUrl.trim();
-  if (!url) return null;
+  if (!url) return { provider: "none", youtubeId: null, embedUrl: null };
 
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./, "");
 
     if (host === "youtu.be") {
-      const id = parsed.pathname.slice(1);
-      return id ? `https://www.youtube-nocookie.com/embed/${id}?rel=0` : null;
+      const id = parsed.pathname.slice(1).split("/")[0] || null;
+      return id
+        ? {
+            provider: "youtube",
+            youtubeId: id,
+            embedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1`,
+          }
+        : { provider: "none", youtubeId: null, embedUrl: null };
     }
 
     if (host === "youtube.com" || host === "m.youtube.com") {
-      if (parsed.pathname.startsWith("/embed/")) {
-        return `https://www.youtube-nocookie.com${parsed.pathname}?rel=0`;
-      }
-      const id = parsed.searchParams.get("v");
-      return id ? `https://www.youtube-nocookie.com/embed/${id}?rel=0` : null;
+      const id = parsed.pathname.startsWith("/embed/")
+        ? parsed.pathname.split("/embed/")[1]?.split("/")[0] || null
+        : parsed.searchParams.get("v");
+      return id
+        ? {
+            provider: "youtube",
+            youtubeId: id,
+            embedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1`,
+          }
+        : { provider: "none", youtubeId: null, embedUrl: null };
     }
 
     if (host === "vimeo.com") {
-      const id = parsed.pathname.split("/").filter(Boolean).pop();
-      return id ? `https://player.vimeo.com/video/${id}` : null;
+      const id = parsed.pathname.split("/").filter(Boolean).pop() || null;
+      return id
+        ? { provider: "vimeo", youtubeId: null, embedUrl: `https://player.vimeo.com/video/${id}?dnt=1&title=0&byline=0&portrait=0` }
+        : { provider: "none", youtubeId: null, embedUrl: null };
     }
 
     if (host === "player.vimeo.com") {
-      return url;
+      return { provider: "vimeo", youtubeId: null, embedUrl: url };
     }
 
     if (host === "drive.google.com") {
-      // Turn Google Drive view link into preview iframe
       const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
       if (match?.[1]) {
-        return `https://drive.google.com/file/d/${match[1]}/preview`;
+        return {
+          provider: "drive",
+          youtubeId: null,
+          embedUrl: `https://drive.google.com/file/d/${match[1]}/preview`,
+        };
       }
     }
   } catch {
-    return null;
+    return { provider: "none", youtubeId: null, embedUrl: null };
   }
 
-  return null;
+  return { provider: "none", youtubeId: null, embedUrl: null };
+}
+
+export function toVideoEmbedUrl(rawUrl: string | null | undefined): string | null {
+  return parseVideoSource(rawUrl).embedUrl;
+}
+
+export function toNotesPreviewUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const url = rawUrl.trim();
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, "");
+    if (host === "drive.google.com") {
+      const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+      if (match?.[1]) return `https://drive.google.com/file/d/${match[1]}/preview`;
+    }
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 export function formatDatePK(value: string | Date | null | undefined): string {

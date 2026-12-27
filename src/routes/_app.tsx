@@ -12,6 +12,7 @@ import {
   CalendarCheck,
   ClipboardList,
   GraduationCap,
+  Layers,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -48,6 +49,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { to: "/batches", label: "Batches & Payments", icon: Layers },
   { to: "/courses", label: "Courses & Lectures", icon: BookOpen },
   { to: "/assignments", label: "Assignments", icon: ClipboardList },
   { to: "/quizzes", label: "Quizzes & MCQs", icon: Timer },

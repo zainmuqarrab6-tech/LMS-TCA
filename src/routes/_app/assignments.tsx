@@ -349,6 +349,15 @@ function AssignmentsPage() {
                         <span className="text-xs text-muted-foreground">{formatDateTimePK(sub.submittedAt)}</span>
                       </div>
                       {sub.answerText && <p className="text-sm text-slate-700">{sub.answerText}</p>}
+                      {sub.submissionFileData && (
+                        <a
+                          href={sub.submissionFileData}
+                          download={sub.submissionFileName || "student-assignment"}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 text-academy-royal border border-blue-200 px-3 py-1 text-xs font-semibold hover:bg-blue-100 mr-2"
+                        >
+                          Download Uploaded File ({sub.submissionFileName || "file"})
+                        </a>
+                      )}
                       {sub.submissionUrl && (
                         <a
                           href={sub.submissionUrl}

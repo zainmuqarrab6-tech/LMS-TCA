@@ -24,6 +24,50 @@ export interface ClassGroup {
   studentCount?: number;
 }
 
+export interface BatchItem {
+  id: number;
+  title: string;
+  classId: number;
+  className: string;
+  stream: AcademicStream;
+  feeAmount: number;
+  startDate: string;
+  endDate: string | null;
+  description: string | null;
+  paymentInstructions: string | null;
+  isActive: boolean;
+  enrolledCount?: number;
+  myEnrollment?: {
+    id: number;
+    status: "pending" | "approved" | "rejected";
+    transactionId: string | null;
+    paymentMethod: string;
+    amountPaid: number;
+    adminNote: string | null;
+    createdAt: string;
+  } | null;
+}
+
+export interface BatchEnrollmentAdminRow {
+  id: number;
+  batchId: number;
+  batchTitle: string;
+  className: string;
+  feeAmount: number;
+  studentId: number;
+  studentName: string;
+  studentEmail: string;
+  rollNo: string | null;
+  paymentMethod: string;
+  transactionId: string | null;
+  amountPaid: number;
+  proofFileName: string | null;
+  proofFileData: string | null;
+  status: "pending" | "approved" | "rejected";
+  adminNote: string | null;
+  createdAt: string;
+}
+
 export interface SubjectItem {
   id: number;
   classId: number;
@@ -36,6 +80,17 @@ export interface SubjectItem {
   description: string | null;
   lessonCount?: number;
   completedCount?: number;
+  hasAccess?: boolean;
+  accessReason?: string | null;
+}
+
+export interface LessonAssignmentSummary {
+  id: number;
+  title: string;
+  instructions: string;
+  dueDate: string;
+  maxMarks: number;
+  mySubmission: AssignmentSubmission | null;
 }
 
 export interface LessonItem {
@@ -44,17 +99,25 @@ export interface LessonItem {
   chapterTitle: string;
   title: string;
   description: string | null;
+  // Raw videoUrl is only returned to Admin/Teacher for editing; students receive only embed info!
   videoUrl: string | null;
-  notesUrl: string | null;
+  videoProvider: "youtube" | "vimeo" | "drive" | "none";
+  youtubeId: string | null;
+  embedUrl: string | null;
+  notesPreviewUrl: string | null;
   durationMinutes: number;
   sortOrder: number;
   completed?: boolean;
+  watchPercent?: number;
+  assignment?: LessonAssignmentSummary | null;
   createdAt: string;
 }
 
 export interface AssignmentItem {
   id: number;
   subjectId: number;
+  lessonId: number | null;
+  lessonTitle?: string | null;
   subjectName: string;
   classId: number;
   className: string;
@@ -76,6 +139,9 @@ export interface AssignmentSubmission {
   studentName?: string;
   rollNo?: string | null;
   submissionUrl: string | null;
+  submissionFileName: string | null;
+  submissionFileMime: string | null;
+  submissionFileData?: string | null;
   answerText: string | null;
   submittedAt: string;
   marksObtained: number | null;

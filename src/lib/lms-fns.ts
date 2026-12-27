@@ -4,6 +4,7 @@ import type {
   AssignmentItem,
   AssignmentSubmission,
   ClassGroup,
+  LessonAssignmentSummary,
   LessonItem,
   QuizItem,
   QuizQuestion,
@@ -11,6 +12,37 @@ import type {
 } from "./types";
 import { dbExec, dbQuery } from "./server/db";
 import { getLinkedStudentIds, requireRole, requireUser } from "./server/auth";
+import { parseVideoSource, toNotesPreviewUrl } from "./utils";
+
+// Helper: check whether a student has paid/approved batch access for a class
+async function checkStudentClassAccess(studentId: number, classId: number): Promise<{ hasAccess: boolean; reason: string | null }> {
+  // Check if any active paid batch governs this class
+  const batchRows = await dbQuery<{ id: number; fee_amount: number }>(
+    "SELECT id, fee_amount FROM batches WHERE class_id = ? AND is_active = 1 AND fee_amount > 0",
+    [classId],
+  );
+  if (batchRows.length === 0) {
+    return { hasAccess: true, reason: null };
+  }
+
+  const approvedRows = await dbQuery<{ id: number }>(
+    `SELECT be.id
+     FROM batch_enrollments be
+     JOIN batches b ON b.id = be.batch_id
+     WHERE be.student_id = ? AND b.class_id = ? AND be.status = 'approved'
+     LIMIT 1`,
+    [studentId, classId],
+  );
+
+  if (approvedRows.length > 0) {
+    return { hasAccess: true, reason: null };
+  }
+
+  return {
+    hasAccess: false,
+    reason: "Enroll in an active batch and complete payment verification to unlock lectures.",
+  };
+}
 
 // -------- Classes & Subjects (Courses) --------
 
@@ -60,9 +92,13 @@ export const getSubjectsFn = createServerFn({ method: "GET" }).handler(async ():
   if (user.role === "teacher") {
     whereClause = "WHERE s.teacher_id = ?";
     params.push(user.id);
-  } else if (user.role === "student" && user.classId) {
-    whereClause = "WHERE s.class_id = ?";
-    params.push(user.classId);
+  } else if (user.role === "student") {
+    whereClause = `WHERE s.class_id = ? OR s.class_id IN (
+      SELECT b.class_id FROM batch_enrollments be
+      JOIN batches b ON b.id = be.batch_id
+      WHERE be.student_id = ? AND be.status = 'approved'
+    )`;
+    params.push(user.classId ?? -1, user.id);
   } else if (user.role === "parent") {
     const childIds = await getLinkedStudentIds(user.id);
     if (childIds.length === 0) return [];
@@ -95,8 +131,9 @@ export const getSubjectsFn = createServerFn({ method: "GET" }).handler(async ():
     params,
   );
 
-  // Completed lesson count for students
   let completedMap = new Map<number, number>();
+  const accessCache = new Map<number, { hasAccess: boolean; reason: string | null }>();
+
   if (user.role === "student") {
     const compRows = await dbQuery<{ subject_id: number; cnt: number }>(
       `SELECT l.subject_id, COUNT(*) AS cnt
@@ -107,21 +144,35 @@ export const getSubjectsFn = createServerFn({ method: "GET" }).handler(async ():
       [user.id],
     );
     completedMap = new Map(compRows.map((r) => [r.subject_id, Number(r.cnt)]));
+
+    for (const r of rows) {
+      if (!accessCache.has(r.class_id)) {
+        accessCache.set(r.class_id, await checkStudentClassAccess(user.id, r.class_id));
+      }
+    }
   }
 
-  return rows.map((r) => ({
-    id: r.id,
-    classId: r.class_id,
-    className: r.class_name,
-    stream: r.stream,
-    code: r.code,
-    name: r.name,
-    teacherId: r.teacher_id,
-    teacherName: r.teacher_name,
-    description: r.description,
-    lessonCount: Number(r.lesson_count),
-    completedCount: completedMap.get(r.id) ?? 0,
-  }));
+  return rows.map((r) => {
+    const access = user.role === "student"
+      ? accessCache.get(r.class_id) ?? { hasAccess: true, reason: null }
+      : { hasAccess: true, reason: null };
+
+    return {
+      id: r.id,
+      classId: r.class_id,
+      className: r.class_name,
+      stream: r.stream,
+      code: r.code,
+      name: r.name,
+      teacherId: r.teacher_id,
+      teacherName: r.teacher_name,
+      description: r.description,
+      lessonCount: Number(r.lesson_count),
+      completedCount: completedMap.get(r.id) ?? 0,
+      hasAccess: access.hasAccess,
+      accessReason: access.reason,
+    };
+  });
 });
 
 export const createSubjectFn = createServerFn({ method: "POST" })
@@ -142,6 +193,23 @@ export const getLessonsFn = createServerFn({ method: "GET" })
   .validator((input: { subjectId: number }) => input)
   .handler(async ({ data }): Promise<LessonItem[]> => {
     const user = await requireUser();
+    const isStaff = user.role === "admin" || user.role === "teacher";
+
+    // Strict access control: verify subject exists & student has batch access
+    const subRows = await dbQuery<{ id: number; class_id: number; teacher_id: number | null }>(
+      "SELECT id, class_id, teacher_id FROM subjects WHERE id = ? LIMIT 1",
+      [data.subjectId],
+    );
+    const subject = subRows[0];
+    if (!subject) return [];
+
+    if (user.role === "student") {
+      const access = await checkStudentClassAccess(user.id, subject.class_id);
+      if (!access.hasAccess) {
+        throw new Error("PAYMENT_REQUIRED");
+      }
+    }
+
     const rows = await dbQuery<{
       id: number;
       subject_id: number;
@@ -162,28 +230,106 @@ export const getLessonsFn = createServerFn({ method: "GET" })
       [data.subjectId],
     );
 
-    const completedSet = new Set<number>();
+    const progressMap = new Map<number, number>();
+    const assignmentMap = new Map<number, LessonAssignmentSummary>();
+
     if (user.role === "student") {
-      const pRows = await dbQuery<{ lesson_id: number }>(
-        "SELECT lesson_id FROM lesson_progress WHERE student_id = ?",
+      const pRows = await dbQuery<{ lesson_id: number; watch_percent: number }>(
+        "SELECT lesson_id, watch_percent FROM lesson_progress WHERE student_id = ?",
         [user.id],
       );
-      for (const r of pRows) completedSet.add(r.lesson_id);
+      for (const r of pRows) progressMap.set(r.lesson_id, Number(r.watch_percent ?? 100));
     }
 
-    return rows.map((r) => ({
-      id: r.id,
-      subjectId: r.subject_id,
-      chapterTitle: r.chapter_title,
-      title: r.title,
-      description: r.description,
-      videoUrl: r.video_url,
-      notesUrl: r.notes_url,
-      durationMinutes: Number(r.duration_minutes),
-      sortOrder: Number(r.sort_order),
-      completed: completedSet.has(r.id),
-      createdAt: r.created_at,
-    }));
+    // Load inline assignments linked to lessons in this subject (shown right below the video!)
+    const assRows = await dbQuery<{
+      id: number;
+      lesson_id: number;
+      title: string;
+      instructions: string;
+      due_date: string;
+      max_marks: number;
+    }>(
+      "SELECT id, lesson_id, title, instructions, due_date, max_marks FROM assignments WHERE subject_id = ? AND lesson_id IS NOT NULL ORDER BY id DESC",
+      [data.subjectId],
+    );
+
+    const mySubMap = new Map<number, AssignmentSubmission>();
+    if (user.role === "student" && assRows.length > 0) {
+      const ids = assRows.map((a) => a.id);
+      const subData = await dbQuery<{
+        id: number;
+        assignment_id: number;
+        student_id: number;
+        submission_url: string | null;
+        submission_file_name: string | null;
+        submission_file_mime: string | null;
+        answer_text: string | null;
+        submitted_at: string;
+        marks_obtained: number | null;
+        feedback: string | null;
+        status: "submitted" | "graded";
+      }>(
+        `SELECT id, assignment_id, student_id, submission_url, submission_file_name, submission_file_mime,
+                answer_text, submitted_at, marks_obtained, feedback, status
+         FROM assignment_submissions
+         WHERE student_id = ? AND assignment_id IN (${ids.map(() => "?").join(",")})`,
+        [user.id, ...ids],
+      );
+      for (const s of subData) {
+        mySubMap.set(s.assignment_id, {
+          id: s.id,
+          assignmentId: s.assignment_id,
+          studentId: s.student_id,
+          submissionUrl: s.submission_url,
+          submissionFileName: s.submission_file_name,
+          submissionFileMime: s.submission_file_mime,
+          answerText: s.answer_text,
+          submittedAt: s.submitted_at,
+          marksObtained: s.marks_obtained !== null ? Number(s.marks_obtained) : null,
+          feedback: s.feedback,
+          status: s.status,
+        });
+      }
+    }
+
+    for (const a of assRows) {
+      if (!assignmentMap.has(a.lesson_id)) {
+        assignmentMap.set(a.lesson_id, {
+          id: a.id,
+          title: a.title,
+          instructions: a.instructions,
+          dueDate: a.due_date,
+          maxMarks: Number(a.max_marks),
+          mySubmission: mySubMap.get(a.id) ?? null,
+        });
+      }
+    }
+
+    return rows.map((r) => {
+      const video = parseVideoSource(r.video_url);
+      const watchPct = progressMap.get(r.id) ?? 0;
+
+      return {
+        id: r.id,
+        subjectId: r.subject_id,
+        chapterTitle: r.chapter_title,
+        title: r.title,
+        description: r.description,
+        // ANTI-LEAK: Never expose raw YouTube URL to students or parents!
+        videoUrl: isStaff ? r.video_url : null,
+        videoProvider: video.provider,
+        youtubeId: video.youtubeId,
+        embedUrl: video.embedUrl,
+        notesPreviewUrl: toNotesPreviewUrl(r.notes_url),
+        durationMinutes: Number(r.duration_minutes),
+        sortOrder: Number(r.sort_order),
+        completed: progressMap.has(r.id),
+        watchPercent: watchPct,
+        assignment: assignmentMap.get(r.id) ?? null,
+        createdAt: r.created_at,
+      };
+    });
   });
 
 export const createLessonFn = createServerFn({ method: "POST" })
@@ -197,6 +343,10 @@ export const createLessonFn = createServerFn({ method: "POST" })
       notesUrl?: string;
       durationMinutes?: number;
       sortOrder?: number;
+      inlineAssignmentTitle?: string;
+      inlineAssignmentInstructions?: string;
+      inlineAssignmentDueDate?: string;
+      inlineAssignmentMaxMarks?: number;
     }) => input,
   )
   .handler(async ({ data }) => {
@@ -216,26 +366,53 @@ export const createLessonFn = createServerFn({ method: "POST" })
         user.id,
       ],
     );
+
+    // Optional: attach an assignment directly below this video lesson
+    if (data.inlineAssignmentTitle?.trim()) {
+      await dbExec(
+        `INSERT INTO assignments (subject_id, lesson_id, teacher_id, title, instructions, due_date, max_marks)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          data.subjectId,
+          res.insertId,
+          user.id,
+          data.inlineAssignmentTitle.trim(),
+          (data.inlineAssignmentInstructions || "Complete the task explained in this lecture and upload your work below.").trim(),
+          data.inlineAssignmentDueDate || new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 16),
+          Number(data.inlineAssignmentMaxMarks || 20),
+        ],
+      );
+    }
+
     return { ok: true, id: res.insertId };
   });
 
 export const deleteLessonFn = createServerFn({ method: "POST" })
   .validator((input: { id: number }) => input)
   .handler(async ({ data }) => {
-    await requireRole(["admin", "teacher"]);
+    const user = await requireRole(["admin", "teacher"]);
+    if (user.role === "teacher") {
+      const check = await dbQuery<{ id: number }>(
+        `SELECT l.id FROM lessons l JOIN subjects s ON s.id = l.subject_id WHERE l.id = ? AND s.teacher_id = ? LIMIT 1`,
+        [data.id, user.id],
+      );
+      if (check.length === 0) throw new Error("FORBIDDEN");
+    }
     await dbExec("DELETE FROM lessons WHERE id = ?", [data.id]);
     return { ok: true };
   });
 
 export const toggleLessonCompleteFn = createServerFn({ method: "POST" })
-  .validator((input: { lessonId: number; completed: boolean }) => input)
+  .validator((input: { lessonId: number; completed: boolean; watchPercent?: number }) => input)
   .handler(async ({ data }) => {
     const user = await requireRole(["student"]);
     if (data.completed) {
-      await dbExec("INSERT IGNORE INTO lesson_progress (lesson_id, student_id) VALUES (?, ?)", [
-        data.lessonId,
-        user.id,
-      ]);
+      await dbExec(
+        `INSERT INTO lesson_progress (lesson_id, student_id, watch_percent)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE watch_percent = GREATEST(watch_percent, VALUES(watch_percent)), completed_at = CURRENT_TIMESTAMP`,
+        [data.lessonId, user.id, Math.min(100, Math.max(0, Number(data.watchPercent ?? 100)))],
+      );
     } else {
       await dbExec("DELETE FROM lesson_progress WHERE lesson_id = ? AND student_id = ?", [
         data.lessonId,
@@ -256,9 +433,12 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
   if (user.role === "teacher") {
     whereClause = "WHERE a.teacher_id = ? OR s.teacher_id = ?";
     params.push(user.id, user.id);
-  } else if (user.role === "student" && user.classId) {
-    whereClause = "WHERE s.class_id = ?";
-    params.push(user.classId);
+  } else if (user.role === "student") {
+    whereClause = `WHERE s.class_id = ? OR s.class_id IN (
+      SELECT b.class_id FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
+      WHERE be.student_id = ? AND be.status = 'approved'
+    )`;
+    params.push(user.classId ?? -1, user.id);
   } else if (user.role === "parent") {
     const childIds = await getLinkedStudentIds(user.id);
     if (childIds.length === 0) return [];
@@ -269,6 +449,8 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
   const rows = await dbQuery<{
     id: number;
     subject_id: number;
+    lesson_id: number | null;
+    lesson_title: string | null;
     subject_name: string;
     class_id: number;
     class_name: string;
@@ -281,11 +463,13 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
     max_marks: number;
     submission_count: number;
   }>(
-    `SELECT a.id, a.subject_id, s.name AS subject_name, s.class_id, c.name AS class_name,
+    `SELECT a.id, a.subject_id, a.lesson_id, l.title AS lesson_title,
+            s.name AS subject_name, s.class_id, c.name AS class_name,
             a.teacher_id, u.name AS teacher_name, a.title, a.instructions, a.attachment_url,
             a.due_date, a.max_marks, COUNT(sub.id) AS submission_count
      FROM assignments a
      JOIN subjects s ON s.id = a.subject_id
+     LEFT JOIN lessons l ON l.id = a.lesson_id
      JOIN classes c ON c.id = s.class_id
      JOIN users u ON u.id = a.teacher_id
      LEFT JOIN assignment_submissions sub ON sub.assignment_id = a.id
@@ -302,12 +486,19 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
       assignment_id: number;
       student_id: number;
       submission_url: string | null;
+      submission_file_name: string | null;
+      submission_file_mime: string | null;
       answer_text: string | null;
       submitted_at: string;
       marks_obtained: number | null;
       feedback: string | null;
       status: "submitted" | "graded";
-    }>("SELECT * FROM assignment_submissions WHERE student_id = ?", [user.id]);
+    }>(
+      `SELECT id, assignment_id, student_id, submission_url, submission_file_name, submission_file_mime,
+              answer_text, submitted_at, marks_obtained, feedback, status
+       FROM assignment_submissions WHERE student_id = ?`,
+      [user.id],
+    );
 
     for (const s of mySubs) {
       mySubMap.set(s.assignment_id, {
@@ -315,6 +506,8 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
         assignmentId: s.assignment_id,
         studentId: s.student_id,
         submissionUrl: s.submission_url,
+        submissionFileName: s.submission_file_name,
+        submissionFileMime: s.submission_file_mime,
         answerText: s.answer_text,
         submittedAt: s.submitted_at,
         marksObtained: s.marks_obtained !== null ? Number(s.marks_obtained) : null,
@@ -327,6 +520,8 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
   return rows.map((r) => ({
     id: r.id,
     subjectId: r.subject_id,
+    lessonId: r.lesson_id,
+    lessonTitle: r.lesson_title,
     subjectName: r.subject_name,
     classId: r.class_id,
     className: r.class_name,
@@ -346,6 +541,7 @@ export const createAssignmentFn = createServerFn({ method: "POST" })
   .validator(
     (input: {
       subjectId: number;
+      lessonId?: number | null;
       title: string;
       instructions: string;
       attachmentUrl?: string;
@@ -356,10 +552,11 @@ export const createAssignmentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const user = await requireRole(["admin", "teacher"]);
     const res = await dbExec(
-      `INSERT INTO assignments (subject_id, teacher_id, title, instructions, attachment_url, due_date, max_marks)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO assignments (subject_id, lesson_id, teacher_id, title, instructions, attachment_url, due_date, max_marks)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.subjectId,
+        data.lessonId || null,
         user.id,
         data.title.trim(),
         data.instructions.trim(),
@@ -372,17 +569,43 @@ export const createAssignmentFn = createServerFn({ method: "POST" })
   });
 
 export const submitAssignmentFn = createServerFn({ method: "POST" })
-  .validator((input: { assignmentId: number; submissionUrl?: string; answerText?: string }) => input)
+  .validator(
+    (input: {
+      assignmentId: number;
+      submissionUrl?: string;
+      answerText?: string;
+      fileName?: string | null;
+      fileMime?: string | null;
+      fileData?: string | null;
+    }) => input,
+  )
   .handler(async ({ data }) => {
     const user = await requireRole(["student"]);
+
+    if (data.fileData && data.fileData.length > 5_600_000) {
+      throw new Error("File is too large. Please upload a file under 4 MB.");
+    }
+
     await dbExec(
-      `INSERT INTO assignment_submissions (assignment_id, student_id, submission_url, answer_text, status)
-       VALUES (?, ?, ?, ?, 'submitted')
+      `INSERT INTO assignment_submissions
+         (assignment_id, student_id, submission_url, submission_file_name, submission_file_mime, submission_file_data, answer_text, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'submitted')
        ON DUPLICATE KEY UPDATE
          submission_url = VALUES(submission_url),
+         submission_file_name = COALESCE(VALUES(submission_file_name), submission_file_name),
+         submission_file_mime = COALESCE(VALUES(submission_file_mime), submission_file_mime),
+         submission_file_data = COALESCE(VALUES(submission_file_data), submission_file_data),
          answer_text = VALUES(answer_text),
          submitted_at = CURRENT_TIMESTAMP`,
-      [data.assignmentId, user.id, data.submissionUrl?.trim() || null, data.answerText?.trim() || null],
+      [
+        data.assignmentId,
+        user.id,
+        data.submissionUrl?.trim() || null,
+        data.fileName?.trim() || null,
+        data.fileMime?.trim() || null,
+        data.fileData || null,
+        data.answerText?.trim() || null,
+      ],
     );
     return { ok: true };
   });
@@ -390,7 +613,16 @@ export const submitAssignmentFn = createServerFn({ method: "POST" })
 export const getSubmissionsFn = createServerFn({ method: "GET" })
   .validator((input: { assignmentId: number }) => input)
   .handler(async ({ data }): Promise<AssignmentSubmission[]> => {
-    await requireRole(["admin", "teacher"]);
+    const user = await requireRole(["admin", "teacher"]);
+    if (user.role === "teacher") {
+      const check = await dbQuery<{ id: number }>(
+        `SELECT a.id FROM assignments a JOIN subjects s ON s.id = a.subject_id
+         WHERE a.id = ? AND (a.teacher_id = ? OR s.teacher_id = ?) LIMIT 1`,
+        [data.assignmentId, user.id, user.id],
+      );
+      if (check.length === 0) throw new Error("FORBIDDEN");
+    }
+
     const rows = await dbQuery<{
       id: number;
       assignment_id: number;
@@ -398,6 +630,9 @@ export const getSubmissionsFn = createServerFn({ method: "GET" })
       student_name: string;
       roll_no: string | null;
       submission_url: string | null;
+      submission_file_name: string | null;
+      submission_file_mime: string | null;
+      submission_file_data: string | null;
       answer_text: string | null;
       submitted_at: string;
       marks_obtained: number | null;
@@ -419,6 +654,9 @@ export const getSubmissionsFn = createServerFn({ method: "GET" })
       studentName: r.student_name,
       rollNo: r.roll_no,
       submissionUrl: r.submission_url,
+      submissionFileName: r.submission_file_name,
+      submissionFileMime: r.submission_file_mime,
+      submissionFileData: r.submission_file_data,
       answerText: r.answer_text,
       submittedAt: r.submitted_at,
       marksObtained: r.marks_obtained !== null ? Number(r.marks_obtained) : null,
@@ -451,9 +689,12 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
   if (user.role === "teacher") {
     whereClause = "WHERE q.teacher_id = ? OR s.teacher_id = ?";
     params.push(user.id, user.id);
-  } else if (user.role === "student" && user.classId) {
-    whereClause = "WHERE s.class_id = ? AND q.is_published = 1";
-    params.push(user.classId);
+  } else if (user.role === "student") {
+    whereClause = `WHERE (s.class_id = ? OR s.class_id IN (
+      SELECT b.class_id FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
+      WHERE be.student_id = ? AND be.status = 'approved'
+    )) AND q.is_published = 1`;
+    params.push(user.classId ?? -1, user.id);
   } else if (user.role === "parent") {
     const childIds = await getLinkedStudentIds(user.id);
     if (childIds.length === 0) return [];

@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS lesson_progress (
   id INT AUTO_INCREMENT PRIMARY KEY,
   lesson_id INT NOT NULL,
   student_id INT NOT NULL,
+  watch_percent INT NOT NULL DEFAULT 100,
   completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_lesson_student (lesson_id, student_id),
   CONSTRAINT fk_lp_lesson FOREIGN KEY (lesson_id) REFERENCES lessons(id) ON DELETE CASCADE,
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS lesson_progress (
 CREATE TABLE IF NOT EXISTS assignments (
   id INT AUTO_INCREMENT PRIMARY KEY,
   subject_id INT NOT NULL,
+  lesson_id INT NULL,
   teacher_id INT NOT NULL,
   title VARCHAR(200) NOT NULL,
   instructions TEXT NOT NULL,
@@ -94,7 +96,8 @@ CREATE TABLE IF NOT EXISTS assignments (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_assignments_subject FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
   CONSTRAINT fk_assignments_teacher FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE,
-  INDEX idx_assignments_due (due_date)
+  INDEX idx_assignments_due (due_date),
+  INDEX idx_assignments_lesson (lesson_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS assignment_submissions (
@@ -102,6 +105,9 @@ CREATE TABLE IF NOT EXISTS assignment_submissions (
   assignment_id INT NOT NULL,
   student_id INT NOT NULL,
   submission_url VARCHAR(500) NULL,
+  submission_file_name VARCHAR(255) NULL,
+  submission_file_mime VARCHAR(120) NULL,
+  submission_file_data LONGTEXT NULL,
   answer_text TEXT NULL,
   submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   marks_obtained DECIMAL(6,2) NULL,
@@ -113,6 +119,42 @@ CREATE TABLE IF NOT EXISTS assignment_submissions (
   CONSTRAINT fk_sub_assignment FOREIGN KEY (assignment_id) REFERENCES assignments(id) ON DELETE CASCADE,
   CONSTRAINT fk_sub_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_sub_grader FOREIGN KEY (graded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS batches (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  title VARCHAR(160) NOT NULL,
+  class_id INT NOT NULL,
+  fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+  start_date DATE NOT NULL,
+  end_date DATE NULL,
+  description TEXT NULL,
+  payment_instructions TEXT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_batches_class FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+  INDEX idx_batches_active (is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS batch_enrollments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  batch_id INT NOT NULL,
+  student_id INT NOT NULL,
+  payment_method VARCHAR(60) NOT NULL DEFAULT 'Bank Transfer',
+  transaction_id VARCHAR(120) NULL,
+  amount_paid DECIMAL(10,2) NOT NULL DEFAULT 0,
+  proof_file_name VARCHAR(255) NULL,
+  proof_file_data LONGTEXT NULL,
+  status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  admin_note VARCHAR(255) NULL,
+  reviewed_by INT NULL,
+  reviewed_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_batch_student (batch_id, student_id),
+  CONSTRAINT fk_be_batch FOREIGN KEY (batch_id) REFERENCES batches(id) ON DELETE CASCADE,
+  CONSTRAINT fk_be_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_be_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_be_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS quizzes (
