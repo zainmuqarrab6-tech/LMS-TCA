@@ -12,33 +12,34 @@ Learning Management System for **The Century Academy of Science, Commerce & Arts
 - **Admin / Principal** — Manage classes, subjects, users, parent links, fee vouchers, notices, and all academic records.
 - **Teacher / Faculty** — Add lectures & notes, create/grade assignments, create timed MCQ quizzes, schedule live classes, mark attendance, upload exam marks, and resolve doubts.
 - **Student** — Watch lectures, open notes, track progress, submit assignments, attempt timed MCQ quizzes, join live classes, check attendance/marks/fees, and ask doubts.
-- **Parent (Read-Only)** — View linked child's subjects, assignments, quizzes, live classes, attendance, marks, fee status, and announcements.
+- **Parent (Read-Only)** — See linked child's subjects, assignments, quizzes, live classes, attendance, marks, fee status, and announcements.
 
-## Quick Setup
-1. Copy `.env.example` to `.env` and fill in your MySQL credentials (`DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) and a strong `JWT_SECRET`.
-2. Initialize the database schema:
-   ```bash
-   npm run db:init
-   ```
-3. (Optional) Seed sample Science, Commerce & Arts data and demo accounts:
-   ```bash
-   npm run db:seed
-   ```
-4. Start the development server:
-   ```bash
-   npm run dev
-   ```
-   Open `http://localhost:8090`.
+## Setup
+1. Copy `.env.example` to `.env` and fill in the MySQL details, a long random `JWT_SECRET`, and `ADMIN_EMAIL` / `ADMIN_PASSWORD` for the first admin.
+2. `npm install`, then `npm run dev` and open `http://localhost:8090`.
 
-## Demo Accounts (after `npm run db:seed`)
-| Role | Email | Password |
-|------|-------|----------|
-| Admin | `admin@thecenturyacademy.com` | `Academy123!` (or `ADMIN_PASSWORD` from `.env`) |
-| Teacher | `ayesha@thecenturyacademy.com` | `Teacher123!` |
-| Student | `student@thecenturyacademy.com` | `Student123!` |
-| Parent | `parent@thecenturyacademy.com` | `Parent123!` |
+The LMS creates and updates its tables by itself when it starts, and makes the first admin account if there is none. The admin then adds classes, accounts and subjects under **Admin Setup**.
 
-## Production Build (Hostinger)
+If the admin password is lost: set a new `ADMIN_PASSWORD` and `ADMIN_PASSWORD_RESET_ON_BOOT=true`, restart, sign in, and remove that line again.
+
+`npm run db:seed` adds demo data to a test database. It refuses to run with `NODE_ENV=production`.
+
+## Rules in the code
+- Every server function checks who asks: `src/lib/server/access.ts` decides which classes a person may open. A class with a paid batch opens only after the payment is approved.
+- Dates are stored and shown in Pakistan time.
+- Nobody is marked present automatically.
+- A fee voucher is never overwritten. Its status follows from the money received.
+- A quiz runs on the clock of the server and can be taken once, unless the teacher allows it again.
+- The video player hides the YouTube controls, but a skilled person can still find the video address. YouTube cannot fully protect a video.
+
+## Checks
+```bash
+npm run typecheck
+npm test
+```
+`tests/api.test.mjs` needs an empty local MariaDB: set `TEST_DB_PORT`. Without it these tests are skipped. It only ever uses the database `lms_test` on this computer.
+
+## Production build (Hostinger)
 ```bash
 npm run build
 npm run start

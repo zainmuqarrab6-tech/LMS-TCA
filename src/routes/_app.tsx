@@ -4,7 +4,6 @@ import {
   Outlet,
   createFileRoute,
   redirect,
-  useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
 import {
@@ -13,6 +12,7 @@ import {
   ClipboardList,
   GraduationCap,
   Layers,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -24,8 +24,8 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { toast } from "sonner";
-import { getCurrentUserFn, logoutFn } from "@/lib/auth-fns";
+import { Field, Modal, inputCls, primaryBtn, save } from "@/components/ui";
+import { changeMyPasswordFn, getCurrentUserFn, logoutFn } from "@/lib/auth-fns";
 import { cn, initials } from "@/lib/utils";
 import type { SessionUser } from "@/lib/types";
 
@@ -58,7 +58,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/results", label: "Marks & Results", icon: GraduationCap },
   { to: "/fees", label: "Fee Status", icon: Receipt, roles: ["admin", "student", "parent"] },
   { to: "/announcements", label: "Announcements", icon: Megaphone },
-  { to: "/doubts", label: "Doubts & Q&A", icon: MessageSquare },
+  { to: "/doubts", label: "Questions", icon: MessageSquare },
   { to: "/admin", label: "Admin Setup", icon: Settings, roles: ["admin"] },
 ];
 
@@ -71,20 +71,21 @@ const ROLE_BADGE: Record<SessionUser["role"], string> = {
 
 function AppShellLayout() {
   const { user } = Route.useRouteContext();
-  const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => !item.roles || item.roles.includes(user.role));
 
   async function handleLogout() {
-    await logoutFn();
-    toast.success("Signed out safely.");
-    await navigate({ to: "/login" });
+    // A full page load also forgets everything this person has seen
+    if (await save(() => logoutFn(), null, "You could not be signed out. Check your internet.")) {
+      window.location.assign("/login");
+    }
   }
 
   return (
-    <div className="min-h-screen flex bg-background">
+    <div className="min-h-dvh flex bg-background">
       {/* Mobile Backdrop */}
       {sidebarOpen && (
         <div
@@ -96,8 +97,8 @@ function AppShellLayout() {
       {/* Sidebar */}
       <aside
         className={cn(
-          "fixed lg:sticky top-0 left-0 z-40 h-screen w-68 shrink-0 flex flex-col bg-academy-navy text-white transition-transform duration-200",
-          sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
+          "fixed lg:sticky top-0 left-0 z-40 h-dvh w-68 shrink-0 flex flex-col bg-academy-navy text-white transition-[transform,visibility] duration-200",
+          sidebarOpen ? "translate-x-0" : "invisible -translate-x-full lg:visible lg:translate-x-0",
         )}
       >
         <div className="h-20 px-5 flex items-center justify-between border-b border-white/10">
@@ -118,7 +119,8 @@ function AppShellLayout() {
           </Link>
           <button
             type="button"
-            className="lg:hidden text-white/80 hover:text-white"
+            aria-label="Close menu"
+            className="lg:hidden grid size-11 shrink-0 place-items-center text-white/80 hover:text-white"
             onClick={() => setSidebarOpen(false)}
           >
             <X className="w-5 h-5" />
@@ -135,7 +137,7 @@ function AppShellLayout() {
                 to={item.to}
                 onClick={() => setSidebarOpen(false)}
                 className={cn(
-                  "flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition",
+                  "flex items-center gap-3 min-h-11 px-3.5 rounded-xl text-sm font-medium transition",
                   active
                     ? "bg-white text-academy-navy shadow-sm"
                     : "text-blue-100/85 hover:bg-white/10 hover:text-white",
@@ -148,7 +150,7 @@ function AppShellLayout() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-white/10 space-y-3">
+        <div className="p-4 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] border-t border-white/10 space-y-2">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-full bg-academy-gold text-white font-bold text-sm flex items-center justify-center shrink-0">
               {initials(user.name)}
@@ -164,8 +166,19 @@ function AppShellLayout() {
 
           <button
             type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              setChangingPassword(true);
+            }}
+            className="w-full min-h-11 flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold transition cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            Change Password
+          </button>
+          <button
+            type="button"
             onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-rose-500/90 py-2 text-xs font-semibold transition cursor-pointer"
+            className="w-full min-h-11 flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-rose-500/90 text-xs font-semibold transition cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sign Out
@@ -180,13 +193,16 @@ function AppShellLayout() {
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-border text-foreground"
+              className="lg:hidden grid size-11 place-items-center rounded-lg border border-border text-foreground"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div>
-              <p className="text-xs text-muted-foreground hidden sm:block">
+              <p className="font-display text-sm font-bold text-academy-navy lg:hidden">
+                {visibleNav.find((n) => pathname.startsWith(n.to))?.label}
+              </p>
+              <p className="text-xs text-muted-foreground hidden lg:block">
                 The Century Academy of Science, Commerce &amp; Arts
               </p>
             </div>
@@ -213,6 +229,41 @@ function AppShellLayout() {
           <Outlet />
         </main>
       </div>
+      {changingPassword && <PasswordDialog onClose={() => setChangingPassword(false)} />}
     </div>
+  );
+}
+
+function PasswordDialog({ onClose }: { onClose: () => void }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal title="Change password" onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          const ok = await save(
+            () => changeMyPasswordFn({ data: { current, next } }),
+            "Your password is changed. Other devices are signed out.",
+            "The password could not be changed.",
+          );
+          setBusy(false);
+          if (ok) onClose();
+        }}
+      >
+        <Field label="Current password">
+          <input required type="password" autoComplete="current-password" className={inputCls} value={current} onChange={(e) => setCurrent(e.target.value)} />
+        </Field>
+        <Field label="New password (at least 8 letters)">
+          <input required type="password" minLength={8} maxLength={200} autoComplete="new-password" className={inputCls} value={next} onChange={(e) => setNext(e.target.value)} />
+        </Field>
+        <button type="submit" disabled={busy} className={`${primaryBtn} w-full`}>
+          {busy ? "Saving…" : "Save new password"}
+        </button>
+      </form>
+    </Modal>
   );
 }

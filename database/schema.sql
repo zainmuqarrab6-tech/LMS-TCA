@@ -196,6 +196,17 @@ CREATE TABLE IF NOT EXISTS quiz_attempts (
   CONSTRAINT fk_qa_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- When a student opened a quiz: the time limit counts from here, also after a reload
+CREATE TABLE IF NOT EXISTS quiz_starts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  quiz_id INT NOT NULL,
+  student_id INT NOT NULL,
+  started_at DATETIME NOT NULL,
+  UNIQUE KEY uq_quiz_start (quiz_id, student_id),
+  CONSTRAINT fk_qs_quiz FOREIGN KEY (quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE,
+  CONSTRAINT fk_qs_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS attendance_records (
   id INT AUTO_INCREMENT PRIMARY KEY,
   student_id INT NOT NULL,

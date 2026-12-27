@@ -13,6 +13,11 @@ function hashPassword(password) {
 }
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Demo data is not for a live LMS. Nothing was changed.");
+  }
+  // One new password for all demo accounts, shown once below
+  const demoPass = crypto.randomBytes(9).toString("base64url");
   const conn = await mysql.createConnection({
     host: process.env.DB_HOST || "localhost",
     port: Number(process.env.DB_PORT || 3306),
@@ -46,18 +51,18 @@ async function main() {
     const icomId = classMap.get("I.Com Commerce (Part I)");
     const faId = classMap.get("FA Arts & Humanities (Part I)");
 
-    // 2. Demo Users (password: Academy123! unless ADMIN_PASSWORD is set)
+    // 2. Demo users
     const adminEmail = process.env.ADMIN_EMAIL || "admin@thecenturyacademy.com";
-    const adminPass = process.env.ADMIN_PASSWORD || "Academy123!";
+    const adminPass = process.env.ADMIN_PASSWORD || demoPass;
     const adminName = process.env.ADMIN_NAME || "Principal TCA";
 
     const users = [
       [adminName, adminEmail, hashPassword(adminPass), "admin", "0300-0000001", null, null],
-      ["Prof. Ayesha Siddiqui", "ayesha@thecenturyacademy.com", hashPassword("Teacher123!"), "teacher", "0300-1112233", null, null],
-      ["Prof. Kamran Malik", "kamran@thecenturyacademy.com", hashPassword("Teacher123!"), "teacher", "0300-4445566", null, null],
-      ["Ali Raza", "student@thecenturyacademy.com", hashPassword("Student123!"), "student", "0321-5551234", "TCA-2026-101", preMedId],
-      ["Hira Tariq", "hira@thecenturyacademy.com", hashPassword("Student123!"), "student", "0321-5559876", "TCA-2026-201", icomId],
-      ["Raza Muhammad (Parent)", "parent@thecenturyacademy.com", hashPassword("Parent123!"), "parent", "0300-7778899", null, null],
+      ["Prof. Ayesha Siddiqui", "ayesha@thecenturyacademy.com", hashPassword(demoPass), "teacher", "0300-1112233", null, null],
+      ["Prof. Kamran Malik", "kamran@thecenturyacademy.com", hashPassword(demoPass), "teacher", "0300-4445566", null, null],
+      ["Ali Raza", "student@thecenturyacademy.com", hashPassword(demoPass), "student", "0321-5551234", "TCA-2026-101", preMedId],
+      ["Hira Tariq", "hira@thecenturyacademy.com", hashPassword(demoPass), "student", "0321-5559876", "TCA-2026-201", icomId],
+      ["Raza Muhammad (Parent)", "parent@thecenturyacademy.com", hashPassword(demoPass), "parent", "0300-7778899", null, null],
     ];
 
     for (const u of users) {
@@ -211,11 +216,11 @@ async function main() {
     }
 
     console.log("[TCA-LMS] Seed complete!");
-    console.log("Demo accounts:");
-    console.log(`  Admin:   ${adminEmail} / ${adminPass}`);
-    console.log("  Teacher: ayesha@thecenturyacademy.com / Teacher123!");
-    console.log("  Student: student@thecenturyacademy.com / Student123!");
-    console.log("  Parent:  parent@thecenturyacademy.com / Parent123!");
+    console.log(`  Admin:   ${adminEmail} (password: ADMIN_PASSWORD, or the one below if it is empty)`);
+    console.log("  Teacher: ayesha@thecenturyacademy.com");
+    console.log("  Student: student@thecenturyacademy.com");
+    console.log("  Parent:  parent@thecenturyacademy.com");
+    console.log(`  Password of new demo accounts: ${demoPass}`);
   } finally {
     await conn.end();
   }

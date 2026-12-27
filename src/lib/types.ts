@@ -61,8 +61,8 @@ export interface BatchEnrollmentAdminRow {
   paymentMethod: string;
   transactionId: string | null;
   amountPaid: number;
+  /** The file itself is loaded only when it is opened. */
   proofFileName: string | null;
-  proofFileData: string | null;
   status: "pending" | "approved" | "rejected";
   adminNote: string | null;
   createdAt: string;
@@ -130,6 +130,13 @@ export interface AssignmentItem {
   maxMarks: number;
   submissionCount?: number;
   mySubmission?: AssignmentSubmission | null;
+  /** For parents: how each child stands. */
+  children?: ChildResult[];
+}
+
+export interface ChildResult {
+  studentName: string;
+  result: string;
 }
 
 export interface AssignmentSubmission {
@@ -141,7 +148,6 @@ export interface AssignmentSubmission {
   submissionUrl: string | null;
   submissionFileName: string | null;
   submissionFileMime: string | null;
-  submissionFileData?: string | null;
   answerText: string | null;
   submittedAt: string;
   marksObtained: number | null;
@@ -162,6 +168,8 @@ export interface QuizItem {
   totalMarks: number;
   isPublished: boolean;
   questionCount: number;
+  attemptCount: number;
+  children?: ChildResult[];
   myAttempt?: {
     id: number;
     score: number;
@@ -178,8 +186,17 @@ export interface QuizQuestion {
   optionB: string;
   optionC: string;
   optionD: string;
-  correctOption?: "A" | "B" | "C" | "D";
   marks: number;
+}
+
+export interface QuizAttemptRow {
+  studentId: number;
+  studentName: string;
+  rollNo: string | null;
+  /** null: opened, not handed in yet */
+  score: number | null;
+  totalMarks: number;
+  submittedAt: string | null;
 }
 
 export interface AttendanceRow {
@@ -236,6 +253,7 @@ export interface LiveClassItem {
   meetingId: string | null;
   scheduledAt: string;
   durationMinutes: number;
+  isOver: boolean;
 }
 
 export interface AnnouncementItem {
@@ -247,6 +265,7 @@ export interface AnnouncementItem {
   className: string | null;
   isPinned: boolean;
   authorName: string;
+  canDelete: boolean;
   createdAt: string;
 }
 

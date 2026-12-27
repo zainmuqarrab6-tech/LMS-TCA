@@ -1,181 +1,198 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { CheckCircle2, Plus } from "lucide-react";
-import {
-  createFeeVoucherFn,
-  getDirectoryUsersFn,
-  getFeeVouchersFn,
-  markFeePaidFn,
-} from "@/lib/portal-fns";
-import { formatCurrencyPKR, formatDatePK } from "@/lib/utils";
+import { Plus } from "lucide-react";
+import { Field, ListState, Modal, PageTitle, inputCls, primaryBtn, save } from "@/components/ui";
+import { createFeeVoucherFn, getDirectoryUsersFn, getFeeVouchersFn, receiveFeeFn } from "@/lib/portal-fns";
+import { addDaysPK, formatCurrencyPKR, formatDatePK, todayPK } from "@/lib/utils";
+import type { FeeVoucherRow } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/fees")({
+  beforeLoad: ({ context }) => {
+    if (context.user.role === "teacher") throw redirect({ to: "/dashboard" });
+  },
   component: FeesPage,
 });
 
+const STATUS_STYLE: Record<FeeVoucherRow["status"], string> = {
+  paid: "bg-emerald-50 text-emerald-700",
+  partial: "bg-amber-50 text-amber-700",
+  unpaid: "bg-rose-50 text-rose-700",
+};
+
 function FeesPage() {
   const { user } = Route.useRouteContext();
-  const queryClient = useQueryClient();
   const isAdmin = user.role === "admin";
+  const [search, setSearch] = useState("");
+  const [onlyDue, setOnlyDue] = useState(false);
+  const [receiving, setReceiving] = useState<FeeVoucherRow | null>(null);
+  const vouchers = useQuery({ queryKey: ["fee-vouchers"], queryFn: () => getFeeVouchersFn() });
 
-  const [studentId, setStudentId] = useState("");
-  const [month, setMonth] = useState("January 2027");
-  const [amount, setAmount] = useState("6500");
-  const [dueDate, setDueDate] = useState("2027-01-10");
-
-  const { data: vouchers = [], isLoading } = useQuery({
-    queryKey: ["fee-vouchers"],
-    queryFn: () => getFeeVouchersFn(),
-  });
-
-  const { data: users = [] } = useQuery({
-    queryKey: ["directory-users"],
-    queryFn: () => getDirectoryUsersFn(),
-    enabled: isAdmin,
-  });
-
-  const students = users.filter((u) => u.role === "student");
-
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await createFeeVoucherFn({
-        data: {
-          studentId: Number(studentId || students[0]?.id),
-          voucherMonth: month,
-          amount: Number(amount),
-          dueDate,
-        },
-      });
-      toast.success("Fee voucher created!");
-      await queryClient.invalidateQueries({ queryKey: ["fee-vouchers"] });
-    } catch {
-      toast.error("Could not create voucher.");
-    }
-  }
-
-  async function handleMarkPaid(id: number, voucherAmount: number) {
-    try {
-      await markFeePaidFn({ data: { voucherId: id, paidAmount: voucherAmount, status: "paid" } });
-      toast.success("Marked as Paid!");
-      await queryClient.invalidateQueries({ queryKey: ["fee-vouchers"] });
-    } catch {
-      toast.error("Failed to update voucher status.");
-    }
-  }
+  const term = search.trim().toLowerCase();
+  const shown = (vouchers.data ?? []).filter(
+    (v) =>
+      (!onlyDue || v.status !== "paid") &&
+      (!term || `${v.studentName} ${v.rollNo ?? ""} ${v.voucherMonth}`.toLowerCase().includes(term)),
+  );
+  const due = shown.reduce((sum, v) => sum + v.amount - v.paidAmount, 0);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-academy-navy">Fee Status</h1>
-        <p className="text-sm text-muted-foreground">
-          Monthly tuition voucher status for students and read-only parent tracking.
-        </p>
-      </div>
-
-      {isAdmin && (
-        <form onSubmit={handleCreate} className="lms-card p-5 grid sm:grid-cols-5 gap-3 items-end">
-          <select
-            value={studentId || String(students[0]?.id ?? "")}
-            onChange={(e) => setStudentId(e.target.value)}
-            className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-          >
-            {students.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
+      <PageTitle title="Fee Status" note={isAdmin ? "Make monthly vouchers and receive fees." : "Monthly fee vouchers."} />
+      {isAdmin && <VoucherForm />}
+      <div className="lms-card">
+        <div className="flex flex-col gap-3 border-b border-border p-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm font-semibold text-academy-navy">Remaining: {vouchers.data ? formatCurrencyPKR(due) : "…"}</p>
+          {isAdmin && (
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                <input type="checkbox" className="size-5" checked={onlyDue} onChange={(e) => setOnlyDue(e.target.checked)} />
+                Only unpaid
+              </label>
+              <input
+                className={inputCls}
+                placeholder="Search name, roll no or month"
+                aria-label="Search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+        {shown.length === 0 ? (
+          <ListState query={vouchers} empty={vouchers.data?.length ? "Nothing found." : "No fee vouchers yet."} />
+        ) : (
+          <ul className="divide-y divide-border">
+            {shown.map((v) => (
+              <li key={v.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="break-words text-sm font-semibold text-academy-navy">
+                    {user.role === "student" ? v.voucherMonth : v.studentName}
+                    {user.role !== "student" && v.rollNo ? ` (${v.rollNo})` : ""}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {user.role === "student" ? "" : `${v.voucherMonth}, `}due {formatDatePK(v.dueDate)}
+                    {v.paidAt ? `, last paid ${formatDatePK(v.paidAt)}` : ""}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="text-right">
+                    <p className="text-sm font-bold">{formatCurrencyPKR(v.amount)}</p>
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${STATUS_STYLE[v.status]}`}>
+                      {v.status === "partial" ? `${formatCurrencyPKR(v.amount - v.paidAmount)} left` : v.status}
+                    </span>
+                  </div>
+                  {isAdmin && v.status !== "paid" && (
+                    <button type="button" className={primaryBtn} onClick={() => setReceiving(v)}>
+                      Receive
+                    </button>
+                  )}
+                </div>
+              </li>
             ))}
-          </select>
-          <input
-            required
-            value={month}
-            onChange={(e) => setMonth(e.target.value)}
-            placeholder="Month (e.g. January 2027)"
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
+          </ul>
+        )}
+      </div>
+      {receiving && <ReceiveDialog voucher={receiving} onClose={() => setReceiving(null)} />}
+    </div>
+  );
+}
+
+function ReceiveDialog({ voucher, onClose }: { voucher: FeeVoucherRow; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const left = voucher.amount - voucher.paidAmount;
+  const [amount, setAmount] = useState(String(left));
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal title={`Receive fee: ${voucher.studentName}`} onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          const ok = await save(
+            () => receiveFeeFn({ data: { voucherId: voucher.id, amount: Number(amount) } }),
+            "Fee received.",
+            "The fee could not be saved.",
+          );
+          await queryClient.invalidateQueries({ queryKey: ["fee-vouchers"] });
+          setBusy(false);
+          if (ok) onClose();
+        }}
+      >
+        <p className="text-sm">
+          {voucher.voucherMonth}: {formatCurrencyPKR(voucher.amount)}, remaining {formatCurrencyPKR(left)}
+        </p>
+        <Field label="Amount received (Rs)">
           <input
             required
             type="number"
-            min={0}
+            min={1}
+            max={left}
+            step="any"
+            className={inputCls}
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            placeholder="Amount (PKR)"
-            className="h-10 rounded-xl border border-input px-3 text-sm"
           />
-          <input
-            required
-            type="date"
-            value={dueDate}
-            onChange={(e) => setDueDate(e.target.value)}
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <button
-            type="submit"
-            className="h-10 rounded-xl bg-academy-navy text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" /> Issue Voucher
-          </button>
-        </form>
-      )}
+        </Field>
+        <button type="submit" disabled={busy} className={`${primaryBtn} w-full`}>
+          {busy ? "Saving…" : "Save payment"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
 
-      <div className="lms-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-border text-xs uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="px-5 py-3">Month</th>
-                <th className="px-5 py-3">Student</th>
-                <th className="px-5 py-3">Amount</th>
-                <th className="px-5 py-3">Due Date</th>
-                <th className="px-5 py-3">Status</th>
-                {isAdmin && <th className="px-5 py-3 text-right">Action</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {isLoading ? (
-                <tr><td colSpan={6} className="px-5 py-8 text-center text-muted-foreground">Loading…</td></tr>
-              ) : vouchers.length === 0 ? (
-                <tr><td colSpan={6} className="px-5 py-8 text-center text-muted-foreground">No fee vouchers found.</td></tr>
-              ) : (
-                vouchers.map((v) => (
-                  <tr key={v.id} className="hover:bg-slate-50/70">
-                    <td className="px-5 py-3 font-medium text-academy-navy">{v.voucherMonth}</td>
-                    <td className="px-5 py-3">{v.studentName}</td>
-                    <td className="px-5 py-3 font-semibold">{formatCurrencyPKR(v.amount)}</td>
-                    <td className="px-5 py-3 text-muted-foreground text-xs">{formatDatePK(v.dueDate)}</td>
-                    <td className="px-5 py-3">
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-xs font-semibold capitalize ${
-                          v.status === "paid"
-                            ? "bg-emerald-50 text-emerald-700"
-                            : v.status === "partial"
-                              ? "bg-amber-50 text-amber-700"
-                              : "bg-rose-50 text-rose-700"
-                        }`}
-                      >
-                        {v.status}
-                      </span>
-                    </td>
-                    {isAdmin && (
-                      <td className="px-5 py-3 text-right">
-                        {v.status !== "paid" && (
-                          <button
-                            type="button"
-                            onClick={() => handleMarkPaid(v.id, v.amount)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Mark Paid
-                          </button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+function VoucherForm() {
+  const queryClient = useQueryClient();
+  const [studentId, setStudentId] = useState("");
+  const [month, setMonth] = useState(todayPK().slice(0, 7));
+  const [amount, setAmount] = useState("");
+  const [dueDate, setDueDate] = useState(addDaysPK(todayPK(), 10));
+  const [busy, setBusy] = useState(false);
+  const users = useQuery({ queryKey: ["directory-users"], queryFn: () => getDirectoryUsersFn() });
+  const students = (users.data ?? []).filter((u) => u.role === "student" && u.isActive);
+  return (
+    <form
+      className="lms-card grid items-end gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const ok = await save(
+          () =>
+            createFeeVoucherFn({
+              data: { studentId: Number(studentId), voucherMonth: month, amount: Number(amount), dueDate },
+            }),
+          "Fee voucher made.",
+          "The voucher could not be made.",
+        );
+        if (ok) setStudentId("");
+        await queryClient.invalidateQueries({ queryKey: ["fee-vouchers"] });
+        setBusy(false);
+      }}
+    >
+      <Field label="Student">
+        <select required className={inputCls} value={studentId} onChange={(e) => setStudentId(e.target.value)}>
+          <option value="">Choose a student</option>
+          {students.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name} {s.rollNo ? `(${s.rollNo})` : ""}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Month">
+        <input required type="month" className={inputCls} value={month} onChange={(e) => setMonth(e.target.value)} />
+      </Field>
+      <Field label="Amount (Rs)">
+        <input required type="number" min={1} className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} />
+      </Field>
+      <Field label="Due date">
+        <input required type="date" className={inputCls} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+      </Field>
+      <button type="submit" disabled={busy} className={primaryBtn}>
+        <Plus className="size-4" /> Make voucher
+      </button>
+    </form>
   );
 }

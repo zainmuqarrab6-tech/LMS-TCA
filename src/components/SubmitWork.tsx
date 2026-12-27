@@ -1,0 +1,69 @@
+import { useState } from "react";
+import { Upload } from "lucide-react";
+import { Field, areaCls, inputCls, primaryBtn, save } from "@/components/ui";
+import { submitAssignmentFn } from "@/lib/lms-fns";
+import { readFile } from "@/lib/utils";
+import type { AssignmentSubmission } from "@/lib/types";
+
+/** The form with which a student hands in work, or changes it until it is marked. */
+export function SubmitWork({
+  assignmentId,
+  submission,
+  onDone,
+}: {
+  assignmentId: number;
+  submission: AssignmentSubmission | null;
+  onDone: () => Promise<void>;
+}) {
+  const [answer, setAnswer] = useState(submission?.answerText ?? "");
+  const [link, setLink] = useState(submission?.submissionUrl ?? "");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const ok = await save(
+          async () =>
+            submitAssignmentFn({
+              data: {
+                assignmentId,
+                answerText: answer,
+                submissionUrl: link,
+                fileName: file?.name,
+                fileData: file ? await readFile(file) : null,
+              },
+            }),
+          "Your work is handed in.",
+          "Your work could not be sent. Please try again.",
+        );
+        if (ok) await onDone();
+        setBusy(false);
+      }}
+    >
+      <Field label="Your answer">
+        <textarea rows={4} className={areaCls} value={answer} onChange={(e) => setAnswer(e.target.value)} />
+      </Field>
+      <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-slate-50 px-4 py-2 text-sm font-semibold text-academy-navy focus-within:border-academy-royal">
+        <Upload className="size-4 shrink-0 text-academy-blue" />
+        <span className="min-w-0 break-all">
+          {file?.name ?? (submission?.submissionFileName ? `Sent: ${submission.submissionFileName}` : "Choose a file or photo (at most 4 MB)")}
+        </span>
+        <input
+          type="file"
+          accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,image/*"
+          className="sr-only"
+          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        />
+      </label>
+      <Field label="Link, for example Google Drive (optional)">
+        <input inputMode="url" className={inputCls} value={link} onChange={(e) => setLink(e.target.value)} />
+      </Field>
+      <button type="submit" disabled={busy} className={`${primaryBtn} w-full sm:w-auto`}>
+        {busy ? "Sending…" : submission ? "Save changes" : "Hand in"}
+      </button>
+    </form>
+  );
+}

@@ -12,43 +12,33 @@ export function parseVideoSource(rawUrl: string | null | undefined): {
   youtubeId: string | null;
   embedUrl: string | null;
 } {
-  if (!rawUrl) return { provider: "none", youtubeId: null, embedUrl: null };
+  const none = { provider: "none", youtubeId: null, embedUrl: null } as const;
+  if (!rawUrl) return none;
   const url = rawUrl.trim();
-  if (!url) return { provider: "none", youtubeId: null, embedUrl: null };
+  if (!url) return none;
 
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./, "");
 
-    if (host === "youtu.be") {
-      const id = parsed.pathname.slice(1).split("/")[0] || null;
-      return id
-        ? {
-            provider: "youtube",
-            youtubeId: id,
-            embedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1`,
-          }
-        : { provider: "none", youtubeId: null, embedUrl: null };
-    }
-
-    if (host === "youtube.com" || host === "m.youtube.com") {
-      const id = parsed.pathname.startsWith("/embed/")
-        ? parsed.pathname.split("/embed/")[1]?.split("/")[0] || null
-        : parsed.searchParams.get("v");
-      return id
-        ? {
-            provider: "youtube",
-            youtubeId: id,
-            embedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1`,
-          }
-        : { provider: "none", youtubeId: null, embedUrl: null };
+    if (host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtube-nocookie.com") {
+      const [first = "", second = ""] = parsed.pathname.split("/").filter(Boolean);
+      const id =
+        host === "youtu.be"
+          ? first
+          : ["embed", "shorts", "live", "v"].includes(first)
+            ? second
+            : parsed.searchParams.get("v") || "";
+      return /^[\w-]{11}$/.test(id)
+        ? { provider: "youtube", youtubeId: id, embedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0` }
+        : none;
     }
 
     if (host === "vimeo.com") {
       const id = parsed.pathname.split("/").filter(Boolean).pop() || null;
       return id
         ? { provider: "vimeo", youtubeId: null, embedUrl: `https://player.vimeo.com/video/${id}?dnt=1&title=0&byline=0&portrait=0` }
-        : { provider: "none", youtubeId: null, embedUrl: null };
+        : none;
     }
 
     if (host === "player.vimeo.com") {
@@ -56,7 +46,7 @@ export function parseVideoSource(rawUrl: string | null | undefined): {
     }
 
     if (host === "drive.google.com") {
-      const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+      const match = parsed.pathname.match(/\/file\/d\/([\w-]+)/);
       if (match?.[1]) {
         return {
           provider: "drive",
@@ -66,14 +56,10 @@ export function parseVideoSource(rawUrl: string | null | undefined): {
       }
     }
   } catch {
-    return { provider: "none", youtubeId: null, embedUrl: null };
+    return none;
   }
 
-  return { provider: "none", youtubeId: null, embedUrl: null };
-}
-
-export function toVideoEmbedUrl(rawUrl: string | null | undefined): string | null {
-  return parseVideoSource(rawUrl).embedUrl;
+  return none;
 }
 
 export function toNotesPreviewUrl(rawUrl: string | null | undefined): string | null {
@@ -82,6 +68,7 @@ export function toNotesPreviewUrl(rawUrl: string | null | undefined): string | n
   if (!url) return null;
   try {
     const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol)) return null;
     const host = parsed.hostname.replace(/^www\./, "");
     if (host === "drive.google.com") {
       const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
@@ -93,28 +80,74 @@ export function toNotesPreviewUrl(rawUrl: string | null | undefined): string | n
   }
 }
 
-export function formatDatePK(value: string | Date | null | undefined): string {
+const PK = "Asia/Karachi";
+
+/** Dates are stored as Pakistan time without a zone: "2026-12-30" or "2026-12-30 18:00:00". */
+function parsePK(value: string): Date {
+  const [day, time = "00:00:00"] = value.trim().split(/[ T]/);
+  return new Date(`${day}T${time.slice(0, 8)}+05:00`);
+}
+
+export function formatDatePK(value: string | null | undefined): string {
   if (!value) return "—";
-  const d = typeof value === "string" ? new Date(value) : value;
-  if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleDateString("en-PK", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
+  const d = parsePK(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: PK });
+}
+
+export function formatDateTimePK(value: string | null | undefined): string {
+  if (!value) return "—";
+  const d = parsePK(value);
+  if (Number.isNaN(d.getTime())) return value;
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: PK });
+  return `${formatDatePK(value)}, ${time}`;
+}
+
+/** Today in Pakistan, "2026-12-30". Between midnight and 5 AM the UTC date is still yesterday. */
+export function todayPK(now = new Date()): string {
+  return now.toLocaleDateString("en-CA", { timeZone: PK });
+}
+
+export function addDaysPK(day: string, days: number): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** What to tell the person when a request failed. Codes in capitals are for the program. */
+export function errorText(err: unknown, fallback: string): string {
+  const message = err instanceof Error ? err.message : "";
+  if (message === "UNAUTHORIZED") return "Please sign in again.";
+  if (message === "FORBIDDEN") return "You are not allowed to do this.";
+  if (message === "PAYMENT_REQUIRED") return "This opens after your batch payment is approved.";
+  if (!message || message === "SERVER_ERROR" || message.length > 160 || /fetch|network|JSON|HTTP/i.test(message)) {
+    return fallback;
+  }
+  return message;
+}
+
+/** Reads a chosen file for upload. */
+export function readFile(file: File): Promise<string> {
+  if (file.size > 4 * 1024 * 1024) return Promise.reject(new Error("The file is too large. The limit is 4 MB."));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("The file could not be read."));
+    reader.readAsDataURL(file);
   });
 }
 
-export function formatDateTimePK(value: string | Date | null | undefined): string {
-  if (!value) return "—";
-  const d = typeof value === "string" ? new Date(value) : value;
-  if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleString("en-PK", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+/** Saves a file that came from the server on this device. */
+export async function saveFile(file: { name: string; data: string }) {
+  const [head = "", body = ""] = file.data.split(",");
+  const bytes = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+  const type = /^data:([^;]+)/.exec(head)?.[1] ?? "application/octet-stream";
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export function formatCurrencyPKR(amount: number | string | null | undefined): string {

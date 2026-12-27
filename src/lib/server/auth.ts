@@ -3,6 +3,8 @@ import { getCookie, setCookie, deleteCookie } from "@tanstack/react-start/server
 import type { SessionUser, UserRole } from "../types";
 import { dbQuery } from "./db";
 
+export { hashPassword, verifyPassword } from "./password";
+
 const SESSION_COOKIE = "tca_lms_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
@@ -17,35 +19,21 @@ function getSecret(): string {
   return secret;
 }
 
-// Hash password using Node's built-in scrypt (no native compiler needed on Hostinger)
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `scrypt:${salt}:${hash}`;
-}
-
-export function verifyPassword(password: string, stored: string): boolean {
-  const parts = stored.split(":");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  const [, salt, savedHash] = parts;
-  if (!salt || !savedHash) return false;
-  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
-  const a = Buffer.from(savedHash, "hex");
-  const b = Buffer.from(derived, "hex");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+/** Changes with the password, so a new password ends every older sign-in. */
+function passwordMark(passwordHash: string): string {
+  return crypto.createHmac("sha256", getSecret()).update(passwordHash).digest("base64url").slice(0, 16);
 }
 
 // Create a signed session token (payload.signature) using HMAC-SHA256
-function signToken(userId: number, role: UserRole): string {
+function signToken(userId: number, passwordHash: string): string {
   const payload = Buffer.from(
-    JSON.stringify({ uid: userId, role, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS }),
+    JSON.stringify({ uid: userId, pw: passwordMark(passwordHash), exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS }),
   ).toString("base64url");
   const sig = crypto.createHmac("sha256", getSecret()).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
 
-function verifyToken(token: string): { uid: number; role: UserRole } | null {
+function verifyToken(token: string): { uid: number; pw: string } | null {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -59,19 +47,19 @@ function verifyToken(token: string): { uid: number; role: UserRole } | null {
   try {
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
       uid?: number;
-      role?: UserRole;
+      pw?: string;
       exp?: number;
     };
-    if (!parsed.uid || !parsed.role || !parsed.exp) return null;
+    if (!parsed.uid || !parsed.pw || !parsed.exp) return null;
     if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
-    return { uid: parsed.uid, role: parsed.role };
+    return { uid: parsed.uid, pw: parsed.pw };
   } catch {
     return null;
   }
 }
 
-export function setSessionCookie(userId: number, role: UserRole) {
-  const token = signToken(userId, role);
+export function setSessionCookie(userId: number, passwordHash: string) {
+  const token = signToken(userId, passwordHash);
   setCookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
@@ -103,8 +91,9 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     class_name: string | null;
     stream: SessionUser["stream"];
     is_active: number;
+    password_hash: string;
   }>(
-    `SELECT u.id, u.name, u.email, u.role, u.phone, u.roll_no, u.class_id,
+    `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.phone, u.roll_no, u.class_id,
             c.name AS class_name, c.stream, u.is_active
      FROM users u
      LEFT JOIN classes c ON c.id = u.class_id
@@ -114,7 +103,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   );
 
   const row = rows[0];
-  if (!row) return null;
+  if (!row || passwordMark(row.password_hash) !== verified.pw) return null;
 
   return {
     id: row.id,

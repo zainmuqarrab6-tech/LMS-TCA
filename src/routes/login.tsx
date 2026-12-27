@@ -30,10 +30,9 @@ function LoginPage() {
       const res = await loginFn({ data: { email, password } });
       if (!res.ok) {
         setError(res.error);
-        toast.error(res.error);
         return;
       }
-      toast.success(`Welcome back, ${res.user.name}!`);
+      toast.success(`Welcome back, ${res.name}!`);
       await navigate({ to: "/dashboard" });
     } catch {
       setError("Login failed. Please check your connection and try again.");
@@ -43,7 +42,7 @@ function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen grid lg:grid-cols-2 bg-background">
+    <div className="min-h-dvh grid lg:grid-cols-2 bg-background">
       {/* Left Brand Panel */}
       <div className="relative hidden lg:flex flex-col justify-between p-12 text-white overflow-hidden bg-gradient-to-br from-[#07172c] via-[#0b2545] to-[#133e87]">
         <div className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-academy-blue/20 blur-3xl" />
@@ -100,7 +99,7 @@ function LoginPage() {
       </div>
 
       {/* Right Login Form */}
-      <div className="flex items-center justify-center p-6 sm:p-10">
+      <div className="flex min-w-0 items-center justify-center p-4 sm:p-10">
         <div className="w-full max-w-md space-y-8">
           <div className="flex flex-col items-center text-center lg:hidden">
             <img
@@ -114,7 +113,7 @@ function LoginPage() {
             <p className="text-sm text-muted-foreground">Science, Commerce &amp; Arts</p>
           </div>
 
-          <div className="lms-card p-7 sm:p-8 space-y-6">
+          <div className="lms-card p-5 sm:p-8 space-y-6">
             <div>
               <h2 className="font-display text-2xl font-bold text-academy-navy">Sign in to LMS</h2>
               <p className="text-sm text-muted-foreground mt-1">
@@ -123,28 +122,32 @@ function LoginPage() {
             </div>
 
             {error && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">
+              <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">
                 {error}
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-sm font-medium text-foreground">Email Address</label>
+                <label htmlFor="email" className="text-sm font-medium text-foreground">Email Address</label>
                 <input
+                  id="email"
+                  autoComplete="username"
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@thecenturyacademy.com"
+                  placeholder="name@example.com"
                   className="w-full h-11 rounded-xl border border-input bg-white px-3.5 text-sm outline-none focus:ring-2 focus:ring-academy-royal/30 focus:border-academy-royal"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-sm font-medium text-foreground">Password</label>
+                <label htmlFor="password" className="text-sm font-medium text-foreground">Password</label>
                 <div className="relative">
                   <input
+                    id="password"
+                    autoComplete="current-password"
                     type={showPass ? "text" : "password"}
                     required
                     value={password}
@@ -155,8 +158,8 @@ function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPass((v) => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    aria-label="Toggle password visibility"
+                    className="absolute right-0 top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center text-muted-foreground hover:text-foreground"
+                    aria-label={showPass ? "Hide password" : "Show password"}
                   >
                     {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -173,32 +176,9 @@ function LoginPage() {
               </button>
             </form>
 
-            <div className="pt-4 border-t border-border">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">
-                Seeded Demo Accounts
-              </p>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                {[
-                  { role: "Admin", email: "admin@thecenturyacademy.com", pass: "Academy123!" },
-                  { role: "Teacher", email: "ayesha@thecenturyacademy.com", pass: "Teacher123!" },
-                  { role: "Student", email: "student@thecenturyacademy.com", pass: "Student123!" },
-                  { role: "Parent", email: "parent@thecenturyacademy.com", pass: "Parent123!" },
-                ].map((acc) => (
-                  <button
-                    key={acc.role}
-                    type="button"
-                    onClick={() => {
-                      setEmail(acc.email);
-                      setPassword(acc.pass);
-                    }}
-                    className="rounded-lg border border-border hover:border-academy-royal/40 hover:bg-accent/50 px-2.5 py-2 text-left transition cursor-pointer"
-                  >
-                    <p className="font-semibold text-academy-navy">{acc.role}</p>
-                    <p className="text-[11px] text-muted-foreground truncate">{acc.email}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <p className="border-t border-border pt-4 text-xs text-muted-foreground">
+              No account yet, or password forgotten? Please contact the academy office.
+            </p>
           </div>
         </div>
       </div>

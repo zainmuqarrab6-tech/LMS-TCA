@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as input from "../src/lib/input.ts";
+import { addDaysPK, errorText, formatDatePK, formatDateTimePK, parseVideoSource, todayPK, toNotesPreviewUrl } from "../src/lib/utils.ts";
+
+test("dates are Pakistan time wherever the server runs", () => {
+  assert.equal(todayPK(new Date("2026-12-31T20:00:00Z")), "2027-01-01");
+  assert.equal(todayPK(new Date("2026-12-31T18:59:00Z")), "2026-12-31");
+  assert.equal(addDaysPK("2026-12-28", 7), "2027-01-04");
+  assert.equal(formatDatePK("2026-12-30"), "30 Dec 2026");
+  assert.equal(formatDateTimePK("2026-12-30 18:05:00"), "30 Dec 2026, 6:05 PM");
+  assert.equal(formatDatePK(null), "—");
+});
+
+test("only real dates, times and numbers pass", () => {
+  assert.equal(input.date("2028-02-29", "Date"), "2028-02-29");
+  for (const bad of ["2026-02-30", "30-12-2026", "", null, "2026-1-1"]) assert.throws(() => input.date(bad, "Date"));
+  assert.equal(input.dateTime("2026-12-30T18:00", "Time"), "2026-12-30 18:00:00");
+  assert.throws(() => input.dateTime("2026-12-30T25:00", "Time"));
+  for (const bad of ["", null, "abc", -1, 101, Infinity]) assert.throws(() => input.number(bad, "Marks", 0, 100));
+  assert.equal(input.number("0", "Marks", 0, 100), 0);
+});
+
+test("links that would run code are refused", () => {
+  assert.equal(input.webLink("zoom.us/j/1", "Link"), "https://zoom.us/j/1");
+  for (const bad of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "file:///c:/x", "hello"]) {
+    assert.throws(() => input.webLink(bad, "Link"), bad);
+  }
+  assert.equal(toNotesPreviewUrl("javascript:alert(1)"), null);
+});
+
+test("files: known types, true size, type taken from the name", () => {
+  const data = (bytes, type = "text/html") => `data:${type};base64,${Buffer.alloc(bytes, 1).toString("base64")}`;
+  assert.ok(input.file("a.PDF", data(10)).data.startsWith("data:application/pdf;base64,"));
+  assert.equal(input.file("x.png", data(4 * 1024 * 1024)).mime, "image/png");
+  assert.throws(() => input.file("x.png", data(4 * 1024 * 1024 + 10)), /too large/);
+  assert.throws(() => input.file("x.html", data(10)), /not allowed/);
+  assert.throws(() => input.file("x.pdf", "https://example.com"), /could not be read/);
+  assert.equal(input.file("x.pdf", null), null);
+});
+
+test("video links", () => {
+  const id = "abcdefghij1";
+  for (const url of [
+    `https://www.youtube.com/watch?v=${id}&t=5`,
+    `https://youtu.be/${id}?si=x`,
+    `https://m.youtube.com/watch?v=${id}`,
+    `https://youtube.com/shorts/${id}`,
+    `https://www.youtube.com/live/${id}`,
+    `https://www.youtube.com/embed/${id}`,
+  ]) {
+    assert.equal(parseVideoSource(url).youtubeId, id, url);
+  }
+  assert.equal(parseVideoSource("https://vimeo.com/123").provider, "vimeo");
+  assert.equal(parseVideoSource("https://drive.google.com/file/d/AB_c-1/view").provider, "drive");
+  for (const url of ["https://youtube.com/@channel", "https://youtube.com.evil.com/watch?v=" + id, "x", null]) {
+    assert.equal(parseVideoSource(url).provider, "none", String(url));
+  }
+});
+
+test("technical errors are not shown to people", () => {
+  assert.equal(errorText(new Error("SERVER_ERROR"), "Failed."), "Failed.");
+  assert.equal(errorText(new Error("Failed to fetch"), "Failed."), "Failed.");
+  assert.equal(errorText(new Error("Marks must be between 0 and 20."), "Failed."), "Marks must be between 0 and 20.");
+});

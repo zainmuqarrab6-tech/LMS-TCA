@@ -11,6 +11,7 @@ import {
   Users,
   Video,
 } from "lucide-react";
+import { ListState } from "@/components/ui";
 import { getDashboardSummaryFn } from "@/lib/auth-fns";
 import { formatCurrencyPKR, formatDateTimePK } from "@/lib/utils";
 
@@ -20,12 +21,21 @@ export const Route = createFileRoute("/_app/dashboard")({
 
 function DashboardPage() {
   const { user } = Route.useRouteContext();
-  const { data, isLoading } = useQuery({
+  const summary = useQuery({
     queryKey: ["dashboard-summary"],
     queryFn: () => getDashboardSummaryFn(),
   });
 
+  const { data } = summary;
   const stats = data?.stats;
+
+  if (summary.isError && !data) {
+    return (
+      <div className="lms-card">
+        <ListState query={summary} empty="" />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -44,19 +54,19 @@ function DashboardPage() {
               {user.role === "admin" && "Manage classes, faculty, students, fees, and campus updates."}
               {user.role === "teacher" && "Upload lectures & notes, grade homework, run quizzes, and teach live."}
               {user.role === "student" && `${user.className || "Student"} — stay on top of lectures, quizzes, and deadlines.`}
-              {user.role === "parent" && "Read-only overview of your child's attendance, results, classes, and fee status."}
+              {user.role === "parent" && "Read-only overview of your children's attendance, results, classes, and fee status."}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Link
               to="/courses"
-              className="rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-4 py-2.5 text-sm font-semibold transition"
+              className="rounded-xl bg-amber-500 hover:bg-amber-600 text-white inline-flex min-h-11 items-center px-4 text-sm font-semibold transition"
             >
               Open Courses
             </Link>
             <Link
               to="/live-classes"
-              className="rounded-xl bg-white/15 hover:bg-white/25 text-white px-4 py-2.5 text-sm font-semibold border border-white/20 transition"
+              className="rounded-xl bg-white/15 hover:bg-white/25 text-white inline-flex min-h-11 items-center px-4 text-sm font-semibold border border-white/20 transition"
             >
               Live Classes
             </Link>
@@ -65,17 +75,17 @@ function DashboardPage() {
       </div>
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <StatCard
-          label="Active Subjects"
-          value={isLoading ? "…" : String(stats?.subjects ?? 0)}
+          label="Subjects"
+          value={!stats ? "…" : String(stats?.subjects ?? 0)}
           icon={BookOpen}
           tone="navy"
         />
         {(user.role === "admin" || user.role === "teacher") ? (
           <StatCard
-            label="Total Students"
-            value={isLoading ? "…" : String(stats?.totalStudents ?? 0)}
+            label={user.role === "teacher" ? "My Students" : "Students"}
+            value={!stats ? "…" : String(stats?.totalStudents ?? 0)}
             icon={Users}
             tone="blue"
           />
@@ -83,7 +93,7 @@ function DashboardPage() {
           <StatCard
             label="Attendance"
             value={
-              isLoading
+              !stats
                 ? "…"
                 : stats?.attendancePercent !== null && stats?.attendancePercent !== undefined
                   ? `${stats.attendancePercent}%`
@@ -95,21 +105,21 @@ function DashboardPage() {
         )}
         <StatCard
           label="Active Assignments"
-          value={isLoading ? "…" : String(stats?.pendingAssignments ?? 0)}
+          value={!stats ? "…" : String(stats?.pendingAssignments ?? 0)}
           icon={ClipboardList}
           tone="gold"
         />
         {user.role === "student" || user.role === "parent" ? (
           <StatCard
             label="Pending Fees"
-            value={isLoading ? "…" : formatCurrencyPKR(stats?.unpaidFeeTotal ?? 0)}
+            value={!stats ? "…" : formatCurrencyPKR(stats?.unpaidFeeTotal ?? 0)}
             icon={Receipt}
             tone={(stats?.unpaidFeeTotal ?? 0) > 0 ? "rose" : "emerald"}
           />
         ) : (
           <StatCard
-            label="Open Doubts"
-            value={isLoading ? "…" : String(stats?.openDoubts ?? 0)}
+            label="Open Questions"
+            value={!stats ? "…" : String(stats?.openDoubts ?? 0)}
             icon={MessageSquare}
             tone="blue"
           />
@@ -119,13 +129,13 @@ function DashboardPage() {
       {/* Two-column content */}
       <div className="grid lg:grid-cols-2 gap-6">
         {/* Upcoming Live Classes */}
-        <div className="lms-card p-6 space-y-4">
+        <div className="lms-card min-w-0 p-4 sm:p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-lg font-bold text-academy-navy flex items-center gap-2">
               <Video className="w-5 h-5 text-academy-blue" />
               Upcoming Live Classes
             </h2>
-            <Link to="/live-classes" className="text-xs font-semibold text-academy-royal hover:underline">
+            <Link to="/live-classes" className="inline-flex min-h-11 shrink-0 items-center text-xs font-semibold text-academy-royal hover:underline">
               View all
             </Link>
           </div>
@@ -142,7 +152,7 @@ function DashboardPage() {
                   className="rounded-xl border border-border p-4 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <p className="font-semibold text-sm text-academy-navy truncate">{lc.title}</p>
+                    <p className="font-semibold text-sm text-academy-navy break-words">{lc.title}</p>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {lc.subjectName} • {lc.teacherName} • {lc.platform}
                     </p>
@@ -154,7 +164,7 @@ function DashboardPage() {
                     href={lc.meetingUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-academy-navy hover:bg-academy-navy-light text-white px-3 py-2 text-xs font-semibold transition"
+                    className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-academy-navy hover:bg-academy-navy-light text-white min-h-11 px-3 text-xs font-semibold transition"
                   >
                     Join <ExternalLink className="w-3.5 h-3.5" />
                   </a>
@@ -165,13 +175,13 @@ function DashboardPage() {
         </div>
 
         {/* Latest Announcements */}
-        <div className="lms-card p-6 space-y-4">
+        <div className="lms-card min-w-0 p-4 sm:p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-lg font-bold text-academy-navy flex items-center gap-2">
               <Megaphone className="w-5 h-5 text-academy-gold" />
               Latest Announcements
             </h2>
-            <Link to="/announcements" className="text-xs font-semibold text-academy-royal hover:underline">
+            <Link to="/announcements" className="inline-flex min-h-11 shrink-0 items-center text-xs font-semibold text-academy-royal hover:underline">
               View all
             </Link>
           </div>
@@ -193,7 +203,7 @@ function DashboardPage() {
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground line-clamp-2">{a.body}</p>
-                  <p className="text-[11px] text-slate-400 pt-1">
+                  <p className="text-[11px] text-slate-500 pt-1">
                     {a.authorName} • {formatDateTimePK(a.createdAt)}
                   </p>
                 </div>
@@ -226,12 +236,12 @@ function StatCard({
   }[tone];
 
   return (
-    <div className="lms-card p-5 flex items-start justify-between gap-3">
+    <div className="lms-card p-4 sm:p-5 flex items-start justify-between gap-2">
       <div className="min-w-0">
         <p className="text-xs font-medium text-muted-foreground">{label}</p>
-        <p className="font-display text-2xl font-bold text-academy-navy mt-1 truncate">{value}</p>
+        <p className="font-display text-lg sm:text-2xl font-bold text-academy-navy mt-1 break-words">{value}</p>
       </div>
-      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${styles}`}>
+      <div className={`hidden min-[400px]:flex w-10 h-10 rounded-xl items-center justify-center shrink-0 ${styles}`}>
         <Icon className="w-5 h-5" />
       </div>
     </div>

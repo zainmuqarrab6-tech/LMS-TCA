@@ -1,275 +1,390 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { Plus, Users } from "lucide-react";
-import { adminCreateUserFn } from "@/lib/auth-fns";
-import { createClassFn, createSubjectFn, getClassesFn } from "@/lib/lms-fns";
-import { getDirectoryUsersFn } from "@/lib/portal-fns";
-import type { AcademicStream, UserRole } from "@/lib/types";
+import { Pencil, Plus } from "lucide-react";
+import { Field, ListState, Modal, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
+import { saveUserFn } from "@/lib/auth-fns";
+import { createClassFn, getClassesFn, getSubjectsFn, saveSubjectFn } from "@/lib/lms-fns";
+import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
+import type { AcademicStream, SubjectItem, UserRole } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/admin")({
-  component: AdminSetupPage,
+  beforeLoad: ({ context }) => {
+    if (context.user.role !== "admin") throw redirect({ to: "/dashboard" });
+  },
+  component: AdminPage,
 });
 
-function AdminSetupPage() {
-  const { user } = Route.useRouteContext();
-  const queryClient = useQueryClient();
+const ROLES: Record<UserRole, string> = { student: "Student", teacher: "Teacher", parent: "Parent", admin: "Admin" };
 
-  const [className, setClassName] = useState("");
-  const [stream, setStream] = useState<AcademicStream>("Science");
-  const [sessionYear, setSessionYear] = useState("2026-2027");
-
-  const [subClassId, setSubClassId] = useState("");
-  const [subCode, setSubCode] = useState("");
-  const [subName, setSubName] = useState("");
-  const [subTeacherId, setSubTeacherId] = useState("");
-
-  const [uName, setUName] = useState("");
-  const [uEmail, setUEmail] = useState("");
-  const [uPassword, setUPassword] = useState("");
-  const [uRole, setURole] = useState<UserRole>("student");
-  const [uClassId, setUClassId] = useState("");
-  const [uRollNo, setURollNo] = useState("");
-  const [uLinkedStudentId, setULinkedStudentId] = useState("");
-
-  const { data: classes = [] } = useQuery({
-    queryKey: ["classes"],
-    queryFn: () => getClassesFn(),
-    enabled: user.role === "admin",
-  });
-
-  const { data: users = [] } = useQuery({
-    queryKey: ["directory-users"],
-    queryFn: () => getDirectoryUsersFn(),
-    enabled: user.role === "admin",
-  });
-
-  if (user.role !== "admin") {
-    return (
-      <div className="lms-card p-8 text-center text-sm text-rose-600">
-        Only Admin / Principal accounts can access Admin Setup.
-      </div>
-    );
-  }
-
-  const teachers = users.filter((u) => u.role === "teacher");
-  const students = users.filter((u) => u.role === "student");
-
-  async function handleCreateClass(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await createClassFn({ data: { name: className, stream, sessionYear } });
-      toast.success("Class created!");
-      setClassName("");
-      await queryClient.invalidateQueries({ queryKey: ["classes"] });
-    } catch {
-      toast.error("Could not create class.");
-    }
-  }
-
-  async function handleCreateSubject(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await createSubjectFn({
-        data: {
-          classId: Number(subClassId || classes[0]?.id),
-          code: subCode,
-          name: subName,
-          teacherId: subTeacherId ? Number(subTeacherId) : null,
-        },
-      });
-      toast.success("Subject created!");
-      setSubCode("");
-      setSubName("");
-      await queryClient.invalidateQueries({ queryKey: ["subjects"] });
-    } catch {
-      toast.error("Could not create subject.");
-    }
-  }
-
-  async function handleCreateUser(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await adminCreateUserFn({
-        data: {
-          name: uName,
-          email: uEmail,
-          password: uPassword,
-          role: uRole,
-          rollNo: uRole === "student" ? uRollNo : undefined,
-          classId: uRole === "student" && uClassId ? Number(uClassId) : null,
-          linkedStudentId: uRole === "parent" && uLinkedStudentId ? Number(uLinkedStudentId) : null,
-        },
-      });
-      toast.success("User account created!");
-      setUName("");
-      setUEmail("");
-      setUPassword("");
-      setURollNo("");
-      await queryClient.invalidateQueries({ queryKey: ["directory-users"] });
-    } catch {
-      toast.error("Could not create user (email may already exist).");
-    }
-  }
-
+function AdminPage() {
+  const [tab, setTab] = useState<"users" | "subjects" | "classes">("users");
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-academy-navy">
-          Admin Setup
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Manage Science, Commerce &amp; Arts classes, assign subjects, and create accounts.
-        </p>
-      </div>
-
-      <div className="grid lg:grid-cols-2 gap-6">
-        {/* Create Class */}
-        <form onSubmit={handleCreateClass} className="lms-card p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold text-academy-navy">Create Class</h2>
-          <input
-            required
-            value={className}
-            onChange={(e) => setClassName(e.target.value)}
-            placeholder="e.g. FSc Pre-Engineering (Part II)"
-            className="w-full h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <select
-              value={stream}
-              onChange={(e) => setStream(e.target.value as AcademicStream)}
-              className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-            >
-              <option value="Science">Science</option>
-              <option value="Commerce">Commerce</option>
-              <option value="Arts">Arts</option>
-            </select>
-            <input
-              required
-              value={sessionYear}
-              onChange={(e) => setSessionYear(e.target.value)}
-              placeholder="2026-2027"
-              className="h-10 rounded-xl border border-input px-3 text-sm"
-            />
-          </div>
-          <button type="submit" className="h-10 rounded-xl bg-academy-navy text-white px-5 text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-            <Plus className="w-4 h-4" /> Add Class
+      <PageTitle title="Admin Setup" note="Accounts, classes and subjects." />
+      <div className="grid grid-cols-3 gap-2 sm:w-96">
+        {(
+          [
+            ["users", "Accounts"],
+            ["subjects", "Subjects"],
+            ["classes", "Classes"],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={tab === value}
+            onClick={() => setTab(value)}
+            className={tab === value ? primaryBtn : plainBtn}
+          >
+            {label}
           </button>
-        </form>
+        ))}
+      </div>
+      {tab === "users" ? <Users /> : tab === "subjects" ? <Subjects /> : <Classes />}
+    </div>
+  );
+}
 
-        {/* Create Subject */}
-        <form onSubmit={handleCreateSubject} className="lms-card p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold text-academy-navy">Create Subject</h2>
-          <div className="grid grid-cols-2 gap-3">
-            <select
-              value={subClassId || String(classes[0]?.id ?? "")}
-              onChange={(e) => setSubClassId(e.target.value)}
-              className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-            >
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+function Users() {
+  const users = useQuery({ queryKey: ["directory-users"], queryFn: () => getDirectoryUsersFn() });
+  const [search, setSearch] = useState("");
+  const [role, setRole] = useState<UserRole | "">("");
+  const [editing, setEditing] = useState<DirectoryUser | "new" | null>(null);
+  const term = search.trim().toLowerCase();
+  const shown = (users.data ?? []).filter(
+    (u) =>
+      (!role || u.role === role) &&
+      (!term || `${u.name} ${u.email} ${u.rollNo ?? ""} ${u.className ?? ""}`.toLowerCase().includes(term)),
+  );
+  return (
+    <div className="lms-card">
+      <div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[1fr_10rem_auto]">
+        <input className={inputCls} aria-label="Search" placeholder="Search name, e-mail, roll no or class" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <select className={inputCls} aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as UserRole | "")}>
+          <option value="">All roles</option>
+          {Object.entries(ROLES).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
+          <Plus className="size-4" /> New account
+        </button>
+      </div>
+      {shown.length === 0 ? (
+        <ListState query={users} empty="No account found." />
+      ) : (
+        <ul className="divide-y divide-border">
+          {shown.map((u) => (
+            <li key={u.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <p className="break-words text-sm font-semibold text-academy-navy">
+                  {u.name} {!u.isActive && <span className="text-xs text-rose-700">(closed)</span>}
+                </p>
+                <p className="break-all text-xs text-muted-foreground">{u.email}</p>
+                <p className="text-xs text-slate-600">
+                  {ROLES[u.role]}
+                  {u.className ? `, ${u.className}` : ""}
+                  {u.rollNo ? ` (${u.rollNo})` : ""}
+                  {u.role === "parent"
+                    ? `, ${u.childIds.map((id) => users.data?.find((x) => x.id === id)?.name).filter(Boolean).join(" and ") || "no child linked"}`
+                    : ""}
+                </p>
+              </div>
+              <button type="button" className={plainBtn} aria-label={`Edit ${u.name}`} onClick={() => setEditing(u)}>
+                <Pencil className="size-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing && (
+        <UserDialog
+          user={editing === "new" ? null : editing}
+          students={(users.data ?? []).filter((u) => u.role === "student")}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function UserDialog({ user, students, onClose }: { user: DirectoryUser | null; students: DirectoryUser[]; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [form, setForm] = useState({
+    name: user?.name ?? "",
+    email: user?.email ?? "",
+    password: "",
+    role: user?.role ?? ("student" as UserRole),
+    phone: user?.phone ?? "",
+    rollNo: user?.rollNo ?? "",
+    classId: user?.classId ? String(user.classId) : "",
+    isActive: user?.isActive ?? true,
+    childIds: user?.childIds ?? [],
+  });
+  const set = (change: Partial<typeof form>) => setForm((f) => ({ ...f, ...change }));
+  const [busy, setBusy] = useState(false);
+  const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
+  return (
+    <Modal title={user ? `Edit ${user.name}` : "New account"} onClose={onClose}>
+      <form
+        className="grid gap-4 sm:grid-cols-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          const ok = await save(
+            () => saveUserFn({ data: { ...form, id: user?.id, classId: Number(form.classId) || null } }),
+            "Account saved.",
+            "The account could not be saved.",
+          );
+          setBusy(false);
+          if (!ok) return;
+          await queryClient.invalidateQueries();
+          onClose();
+        }}
+      >
+        {!user && (
+          <Field label="Role">
+            <select className={inputCls} value={form.role} onChange={(e) => set({ role: e.target.value as UserRole })}>
+              {Object.entries(ROLES).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
               ))}
             </select>
-            <input
-              required
-              value={subCode}
-              onChange={(e) => setSubCode(e.target.value)}
-              placeholder="Code (e.g. CHM-101)"
-              className="h-10 rounded-xl border border-input px-3 text-sm"
-            />
-            <input
-              required
-              value={subName}
-              onChange={(e) => setSubName(e.target.value)}
-              placeholder="Subject Name"
-              className="h-10 rounded-xl border border-input px-3 text-sm"
-            />
-            <select
-              value={subTeacherId}
-              onChange={(e) => setSubTeacherId(e.target.value)}
-              className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-            >
-              <option value="">Assign Teacher (optional)</option>
-              {teachers.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
-              ))}
-            </select>
-          </div>
-          <button type="submit" className="h-10 rounded-xl bg-academy-navy text-white px-5 text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-            <Plus className="w-4 h-4" /> Add Subject
-          </button>
-        </form>
-      </div>
-
-      {/* Create User */}
-      <form onSubmit={handleCreateUser} className="lms-card p-6 space-y-4">
-        <h2 className="font-display text-lg font-bold text-academy-navy flex items-center gap-2">
-          <Users className="w-5 h-5 text-academy-gold" />
-          Add User (Admin / Teacher / Student / Parent)
-        </h2>
-        <div className="grid sm:grid-cols-3 gap-3">
-          <input required value={uName} onChange={(e) => setUName(e.target.value)} placeholder="Full Name" className="h-10 rounded-xl border border-input px-3 text-sm" />
-          <input required type="email" value={uEmail} onChange={(e) => setUEmail(e.target.value)} placeholder="Email Address" className="h-10 rounded-xl border border-input px-3 text-sm" />
-          <input required type="password" value={uPassword} onChange={(e) => setUPassword(e.target.value)} placeholder="Password" className="h-10 rounded-xl border border-input px-3 text-sm" />
-          <select value={uRole} onChange={(e) => setURole(e.target.value as UserRole)} className="h-10 rounded-xl border border-input bg-white px-3 text-sm">
-            <option value="student">Student</option>
-            <option value="teacher">Teacher</option>
-            <option value="parent">Parent (Read-Only)</option>
-            <option value="admin">Admin</option>
-          </select>
-          {uRole === "student" && (
-            <>
-              <input value={uRollNo} onChange={(e) => setURollNo(e.target.value)} placeholder="Roll No (e.g. TCA-2026-102)" className="h-10 rounded-xl border border-input px-3 text-sm" />
-              <select value={uClassId} onChange={(e) => setUClassId(e.target.value)} className="h-10 rounded-xl border border-input bg-white px-3 text-sm">
-                <option value="">Select Class</option>
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+          </Field>
+        )}
+        <Field label="Name">
+          <input required maxLength={120} className={inputCls} value={form.name} onChange={(e) => set({ name: e.target.value })} />
+        </Field>
+        <Field label="E-mail (used to sign in)">
+          <input required type="email" maxLength={160} autoComplete="off" className={inputCls} value={form.email} onChange={(e) => set({ email: e.target.value })} />
+        </Field>
+        <Field label={user ? "New password (empty keeps the old one)" : "Password (at least 8 letters)"}>
+          <input required={!user} minLength={8} maxLength={200} autoComplete="new-password" className={inputCls} value={form.password} onChange={(e) => set({ password: e.target.value })} />
+        </Field>
+        <Field label="Phone (optional)">
+          <input type="tel" maxLength={40} className={inputCls} value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
+        </Field>
+        {form.role === "student" && (
+          <>
+            <Field label="Roll number">
+              <input maxLength={40} className={inputCls} value={form.rollNo} onChange={(e) => set({ rollNo: e.target.value })} />
+            </Field>
+            <Field label="Class">
+              <select className={inputCls} value={form.classId} onChange={(e) => set({ classId: e.target.value })}>
+                <option value="">No class yet</option>
+                {classes.data?.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
-            </>
-          )}
-          {uRole === "parent" && (
-            <select value={uLinkedStudentId} onChange={(e) => setULinkedStudentId(e.target.value)} className="h-10 rounded-xl border border-input bg-white px-3 text-sm sm:col-span-2">
-              <option value="">Link to Student</option>
+            </Field>
+          </>
+        )}
+        {form.role === "parent" && (
+          <fieldset className="min-w-0 sm:col-span-2">
+            <legend className="text-xs font-semibold text-muted-foreground">Children of this parent</legend>
+            <div className="mt-1 max-h-52 overflow-y-auto rounded-xl border border-input">
+              {students.length === 0 && <p className="p-3 text-sm text-muted-foreground">Add the students first.</p>}
               {students.map((s) => (
-                <option key={s.id} value={s.id}>{s.name} ({s.rollNo || s.email})</option>
+                <label key={s.id} className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-1 text-sm hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    className="size-5 shrink-0"
+                    checked={form.childIds.includes(s.id)}
+                    onChange={(e) =>
+                      set({ childIds: e.target.checked ? [...form.childIds, s.id] : form.childIds.filter((x) => x !== s.id) })
+                    }
+                  />
+                  <span className="min-w-0 break-words">
+                    {s.name} {s.rollNo ? `(${s.rollNo})` : ""}
+                  </span>
+                </label>
               ))}
-            </select>
-          )}
-        </div>
-        <button type="submit" className="h-10 rounded-xl bg-academy-navy text-white px-5 text-sm font-semibold cursor-pointer">
-          Create Account
+            </div>
+          </fieldset>
+        )}
+        {user && (
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm sm:col-span-2">
+            <input type="checkbox" className="size-5" checked={form.isActive} onChange={(e) => set({ isActive: e.target.checked })} />
+            This person may sign in
+          </label>
+        )}
+        <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>
+          {busy ? "Saving…" : "Save account"}
         </button>
       </form>
+    </Modal>
+  );
+}
 
-      {/* Directory Table */}
-      <div className="lms-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-border text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-5 py-3">Name</th>
-                <th className="px-5 py-3">Email</th>
-                <th className="px-5 py-3">Role</th>
-                <th className="px-5 py-3">Class / Roll</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {users.map((u) => (
-                <tr key={u.id}>
-                  <td className="px-5 py-3 font-medium text-academy-navy">{u.name}</td>
-                  <td className="px-5 py-3 text-muted-foreground">{u.email}</td>
-                  <td className="px-5 py-3 capitalize font-semibold">{u.role}</td>
-                  <td className="px-5 py-3 text-xs text-muted-foreground">
-                    {u.className || "—"} {u.rollNo ? `(${u.rollNo})` : ""}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+function Subjects() {
+  const subjects = useQuery({ queryKey: ["subjects"], queryFn: () => getSubjectsFn() });
+  const [editing, setEditing] = useState<SubjectItem | "new" | null>(null);
+  return (
+    <div className="lms-card">
+      <div className="border-b border-border p-4">
+        <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
+          <Plus className="size-4" /> New subject
+        </button>
       </div>
+      {!subjects.data?.length ? (
+        <ListState query={subjects} empty="No subjects yet." />
+      ) : (
+        <ul className="divide-y divide-border">
+          {subjects.data.map((s) => (
+            <li key={s.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <p className="break-words text-sm font-semibold text-academy-navy">
+                  {s.name} ({s.code})
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {s.className}, {s.teacherName ?? "no teacher yet"}
+                </p>
+              </div>
+              <button type="button" className={plainBtn} aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}>
+                <Pencil className="size-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing && <SubjectDialog subject={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+    </div>
+  );
+}
+
+function SubjectDialog({ subject, onClose }: { subject: SubjectItem | null; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [form, setForm] = useState({
+    classId: subject ? String(subject.classId) : "",
+    code: subject?.code ?? "",
+    name: subject?.name ?? "",
+    teacherId: subject?.teacherId ? String(subject.teacherId) : "",
+  });
+  const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
+  const [busy, setBusy] = useState(false);
+  const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
+  const users = useQuery({ queryKey: ["directory-users"], queryFn: () => getDirectoryUsersFn() });
+  return (
+    <Modal title={subject ? `Edit ${subject.name}` : "New subject"} onClose={onClose}>
+      <form
+        className="grid gap-4 sm:grid-cols-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          const ok = await save(
+            () =>
+              saveSubjectFn({
+                data: { ...form, id: subject?.id, classId: Number(form.classId), teacherId: Number(form.teacherId) || null },
+              }),
+            "Subject saved.",
+            "The subject could not be saved.",
+          );
+          setBusy(false);
+          if (!ok) return;
+          await queryClient.invalidateQueries({ queryKey: ["subjects"] });
+          onClose();
+        }}
+      >
+        <Field label="Class">
+          <select required disabled={Boolean(subject)} className={inputCls} value={form.classId} onChange={(e) => set("classId", e.target.value)}>
+            <option value="">Choose a class</option>
+            {classes.data?.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Teacher">
+          <select className={inputCls} value={form.teacherId} onChange={(e) => set("teacherId", e.target.value)}>
+            <option value="">No teacher yet</option>
+            {users.data
+              ?.filter((u) => u.role === "teacher" && (u.isActive || String(u.id) === form.teacherId))
+              .map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+          </select>
+        </Field>
+        <Field label="Subject name">
+          <input required maxLength={120} className={inputCls} value={form.name} onChange={(e) => set("name", e.target.value)} />
+        </Field>
+        <Field label="Code, for example CHM-101">
+          <input required maxLength={30} className={inputCls} value={form.code} onChange={(e) => set("code", e.target.value)} />
+        </Field>
+        <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>
+          {busy ? "Saving…" : "Save subject"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+function Classes() {
+  const queryClient = useQueryClient();
+  const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
+  const [name, setName] = useState("");
+  const [stream, setStream] = useState<AcademicStream>("Science");
+  const [sessionYear, setSessionYear] = useState("2026-2027");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="lms-card">
+      <form
+        className="grid items-end gap-3 border-b border-border p-4 sm:grid-cols-2 lg:grid-cols-4"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          const ok = await save(
+            () => createClassFn({ data: { name, stream, sessionYear } }),
+            "Class added.",
+            "The class could not be saved.",
+          );
+          if (ok) setName("");
+          await queryClient.invalidateQueries({ queryKey: ["classes"] });
+          setBusy(false);
+        }}
+      >
+        <Field label="Class name">
+          <input required maxLength={120} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Stream">
+          <select className={inputCls} value={stream} onChange={(e) => setStream(e.target.value as AcademicStream)}>
+            <option value="Science">Science</option>
+            <option value="Commerce">Commerce</option>
+            <option value="Arts">Arts</option>
+          </select>
+        </Field>
+        <Field label="Session">
+          <input required maxLength={20} className={inputCls} value={sessionYear} onChange={(e) => setSessionYear(e.target.value)} />
+        </Field>
+        <button type="submit" disabled={busy} className={primaryBtn}>
+          <Plus className="size-4" /> Add class
+        </button>
+      </form>
+      {!classes.data?.length ? (
+        <ListState query={classes} empty="No classes yet." />
+      ) : (
+        <ul className="divide-y divide-border">
+          {classes.data.map((c) => (
+            <li key={c.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+              <div className="min-w-0">
+                <p className="break-words font-semibold text-academy-navy">{c.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {c.stream}, {c.sessionYear}
+                </p>
+              </div>
+              <p className="shrink-0 text-xs font-semibold">{c.studentCount} students</p>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

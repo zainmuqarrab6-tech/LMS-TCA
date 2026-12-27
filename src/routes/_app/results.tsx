@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { Plus } from "lucide-react";
-import { addExamMarkFn, getDirectoryUsersFn, getExamMarksFn } from "@/lib/portal-fns";
+import { Field, ListState, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import { getSubjectsFn } from "@/lib/lms-fns";
-import { formatDatePK } from "@/lib/utils";
+import { getClassStudentsFn, getExamMarksFn, saveExamMarksFn } from "@/lib/portal-fns";
+import { formatDatePK, todayPK } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/results")({
   component: ResultsPage,
@@ -13,162 +13,174 @@ export const Route = createFileRoute("/_app/results")({
 
 function ResultsPage() {
   const { user } = Route.useRouteContext();
-  const queryClient = useQueryClient();
   const canEdit = user.role === "admin" || user.role === "teacher";
-
-  const [studentId, setStudentId] = useState("");
-  const [subjectId, setSubjectId] = useState("");
-  const [examTitle, setExamTitle] = useState("Monthly Test");
-  const [totalMarks, setTotalMarks] = useState("50");
-  const [obtainedMarks, setObtainedMarks] = useState("");
-  const [examDate, setExamDate] = useState(new Date().toISOString().slice(0, 10));
-
-  const { data: marks = [], isLoading } = useQuery({
-    queryKey: ["exam-marks"],
-    queryFn: () => getExamMarksFn(),
-  });
-
-  const { data: subjects = [] } = useQuery({
-    queryKey: ["subjects"],
-    queryFn: () => getSubjectsFn(),
-    enabled: canEdit,
-  });
-
-  const { data: users = [] } = useQuery({
-    queryKey: ["directory-users"],
-    queryFn: () => getDirectoryUsersFn(),
-    enabled: canEdit,
-  });
-
-  const students = users.filter((u) => u.role === "student");
-
-  async function handleAdd(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await addExamMarkFn({
-        data: {
-          studentId: Number(studentId || students[0]?.id),
-          subjectId: Number(subjectId || subjects[0]?.id),
-          examTitle,
-          totalMarks: Number(totalMarks),
-          obtainedMarks: Number(obtainedMarks),
-          examDate,
-        },
-      });
-      toast.success("Exam marks saved!");
-      setObtainedMarks("");
-      await queryClient.invalidateQueries({ queryKey: ["exam-marks"] });
-    } catch {
-      toast.error("Could not save exam marks.");
-    }
-  }
+  const [adding, setAdding] = useState(false);
+  const marks = useQuery({ queryKey: ["exam-marks"], queryFn: () => getExamMarksFn() });
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-academy-navy">
-          Marks &amp; Exam Results
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Subject-wise monthly tests, midterm, and board preparation results.
-        </p>
-      </div>
-
-      {canEdit && (
-        <form onSubmit={handleAdd} className="lms-card p-5 grid sm:grid-cols-6 gap-3 items-end">
-          <select
-            value={studentId || String(students[0]?.id ?? "")}
-            onChange={(e) => setStudentId(e.target.value)}
-            className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-          >
-            {students.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
-            ))}
-          </select>
-          <select
-            value={subjectId || String(subjects[0]?.id ?? "")}
-            onChange={(e) => setSubjectId(e.target.value)}
-            className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-          >
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
-            ))}
-          </select>
-          <input
-            required
-            value={examTitle}
-            onChange={(e) => setExamTitle(e.target.value)}
-            placeholder="Exam Title"
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <input
-            required
-            type="number"
-            min={0}
-            value={obtainedMarks}
-            onChange={(e) => setObtainedMarks(e.target.value)}
-            placeholder="Obtained"
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <input
-            required
-            type="number"
-            min={1}
-            value={totalMarks}
-            onChange={(e) => setTotalMarks(e.target.value)}
-            placeholder="Total"
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <button
-            type="submit"
-            className="h-10 rounded-xl bg-academy-navy text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" /> Add
+      <PageTitle title="Marks & Results" note="Results of monthly tests and exams, subject by subject.">
+        {canEdit && !adding && (
+          <button type="button" className={primaryBtn} onClick={() => setAdding(true)}>
+            <Plus className="size-4" /> Enter marks
           </button>
-        </form>
-      )}
+        )}
+      </PageTitle>
 
-      <div className="lms-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-border text-xs uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="px-5 py-3">Exam</th>
-                <th className="px-5 py-3">Student</th>
-                <th className="px-5 py-3">Subject</th>
-                <th className="px-5 py-3">Marks</th>
-                <th className="px-5 py-3">Percentage</th>
-                <th className="px-5 py-3">Date</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {isLoading ? (
-                <tr><td colSpan={6} className="px-5 py-8 text-center text-muted-foreground">Loading…</td></tr>
-              ) : marks.length === 0 ? (
-                <tr><td colSpan={6} className="px-5 py-8 text-center text-muted-foreground">No marks uploaded yet.</td></tr>
-              ) : (
-                marks.map((m) => {
-                  const pct = m.totalMarks > 0 ? Math.round((m.obtainedMarks / m.totalMarks) * 100) : 0;
-                  return (
-                    <tr key={m.id} className="hover:bg-slate-50/70">
-                      <td className="px-5 py-3 font-medium text-academy-navy">{m.examTitle}</td>
-                      <td className="px-5 py-3">{m.studentName}</td>
-                      <td className="px-5 py-3 text-muted-foreground">{m.subjectName}</td>
-                      <td className="px-5 py-3 font-semibold">{m.obtainedMarks} / {m.totalMarks}</td>
-                      <td className="px-5 py-3">
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${pct >= 75 ? "bg-emerald-50 text-emerald-700" : pct >= 50 ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-700"}`}>
-                          {pct}%
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 text-muted-foreground text-xs">{formatDatePK(m.examDate)}</td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+      {adding && <MarksForm onClose={() => setAdding(false)} />}
+
+      <div className="lms-card">
+        {!marks.data?.length ? (
+          <ListState query={marks} empty="No marks yet." />
+        ) : (
+          <ul className="divide-y divide-border">
+            {marks.data.map((m) => {
+              const pct = m.totalMarks > 0 ? Math.round((m.obtainedMarks / m.totalMarks) * 100) : 0;
+              return (
+                <li key={m.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-semibold text-academy-navy">
+                      {user.role === "student" ? m.subjectName : `${m.studentName}${m.rollNo ? ` (${m.rollNo})` : ""}`}
+                    </p>
+                    <p className="break-words text-xs text-muted-foreground">
+                      {user.role === "student" ? "" : `${m.subjectName}, `}
+                      {m.examTitle}, {formatDatePK(m.examDate)}
+                      {m.remarks ? `, ${m.remarks}` : ""}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-sm font-bold tabular-nums">
+                      {m.obtainedMarks} / {m.totalMarks}
+                    </p>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs font-bold ${pct >= 75 ? "bg-emerald-50 text-emerald-700" : pct >= 50 ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-700"}`}
+                    >
+                      {pct}%
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
     </div>
+  );
+}
+
+function MarksForm({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [subjectId, setSubjectId] = useState<number | null>(null);
+  const [examTitle, setExamTitle] = useState("Monthly Test");
+  const [totalMarks, setTotalMarks] = useState("50");
+  const [examDate, setExamDate] = useState(todayPK());
+  const [obtained, setObtained] = useState<Record<number, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  const subjects = useQuery({ queryKey: ["subjects"], queryFn: () => getSubjectsFn() });
+  const subject = subjects.data?.find((s) => s.id === subjectId) ?? subjects.data?.[0];
+  const students = useQuery({
+    queryKey: ["class-students", subject?.classId],
+    queryFn: () => getClassStudentsFn({ data: { classId: subject!.classId } }),
+    enabled: Boolean(subject),
+  });
+  const entries = Object.entries(obtained).filter(([, v]) => v.trim() !== "");
+
+  if (!subject) {
+    return (
+      <div className="lms-card">
+        <ListState query={subjects} empty="No subject is given to you yet." />
+      </div>
+    );
+  }
+
+  return (
+    <form
+      className="lms-card"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const ok = await save(
+          () =>
+            saveExamMarksFn({
+              data: {
+                subjectId: subject.id,
+                examTitle,
+                totalMarks: Number(totalMarks),
+                examDate,
+                entries: entries.map(([id, v]) => ({ studentId: Number(id), obtainedMarks: Number(v) })),
+              },
+            }),
+          "Marks saved.",
+          "The marks could not be saved.",
+        );
+        setBusy(false);
+        if (ok) {
+          await queryClient.invalidateQueries({ queryKey: ["exam-marks"] });
+          onClose();
+        }
+      }}
+    >
+      <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Subject">
+          <select
+            className={inputCls}
+            value={subject.id}
+            onChange={(e) => {
+              setSubjectId(Number(e.target.value));
+              setObtained({});
+            }}
+          >
+            {subjects.data?.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.className})
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Exam">
+          <input required maxLength={160} className={inputCls} value={examTitle} onChange={(e) => setExamTitle(e.target.value)} />
+        </Field>
+        <Field label="Total marks">
+          <input required type="number" min={1} className={inputCls} value={totalMarks} onChange={(e) => setTotalMarks(e.target.value)} />
+        </Field>
+        <Field label="Date">
+          <input required type="date" max={todayPK()} className={inputCls} value={examDate} onChange={(e) => setExamDate(e.target.value)} />
+        </Field>
+      </div>
+      {!students.data?.length ? (
+        <ListState query={students} empty="No students in this class yet." />
+      ) : (
+        <ul className="divide-y divide-border border-y border-border">
+          {students.data.map((s) => (
+            <li key={s.id} className="flex items-center justify-between gap-3 px-4 py-2">
+              <label htmlFor={`m-${s.id}`} className="min-w-0 break-words text-sm font-semibold text-academy-navy">
+                {s.name} {s.rollNo && <span className="text-xs font-normal text-muted-foreground">({s.rollNo})</span>}
+              </label>
+              <input
+                id={`m-${s.id}`}
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                min={0}
+                max={Number(totalMarks) || undefined}
+                placeholder="—"
+                className={`${inputCls} max-w-24 shrink-0 text-center`}
+                value={obtained[s.id] ?? ""}
+                onChange={(e) => setObtained((o) => ({ ...o, [s.id]: e.target.value }))}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap justify-end gap-2 p-4">
+        <button type="button" className={plainBtn} onClick={onClose}>
+          Cancel
+        </button>
+        <button type="submit" className={primaryBtn} disabled={busy || entries.length === 0}>
+          {busy ? "Saving…" : `Save marks (${entries.length})`}
+        </button>
+      </div>
+    </form>
   );
 }

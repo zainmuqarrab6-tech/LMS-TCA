@@ -125,3 +125,27 @@ h4,
   border-color: #bfd1e8;
   box-shadow: 0 12px 28px -12px rgba(11, 37, 69, 0.14);
 }
+
+/* Phones: 16px text stops iOS from zooming into a field, and fields are easy to tap */
+@layer base {
+  @media (max-width: 640px) {
+    input:not([type="checkbox"], [type="range"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+      min-height: 44px;
+    }
+
+    input,
+    select,
+    textarea {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    button,
+    a.btn {
+      touch-action: manipulation;
+    }
+  }
+}

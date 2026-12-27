@@ -1,15 +1,10 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { CheckCircle2, MessageSquare, Plus, Send } from "lucide-react";
-import {
-  createDoubtThreadFn,
-  getDoubtMessagesFn,
-  getDoubtThreadsFn,
-  replyDoubtThreadFn,
-} from "@/lib/portal-fns";
+import { CheckCircle2, Plus, Send } from "lucide-react";
+import { Field, ListState, PageTitle, areaCls, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import { getSubjectsFn } from "@/lib/lms-fns";
+import { createDoubtThreadFn, getDoubtMessagesFn, getDoubtThreadsFn, replyDoubtThreadFn } from "@/lib/portal-fns";
 import { formatDateTimePK } from "@/lib/utils";
 import type { DoubtThreadItem } from "@/lib/types";
 
@@ -19,244 +14,205 @@ export const Route = createFileRoute("/_app/doubts")({
 
 function DoubtsPage() {
   const { user } = Route.useRouteContext();
-  const queryClient = useQueryClient();
-  const canPost = user.role !== "parent";
-
-  const [selectedThread, setSelectedThread] = useState<DoubtThreadItem | null>(null);
-  const [showNew, setShowNew] = useState(false);
-
-  const [subjectId, setSubjectId] = useState("");
-  const [title, setTitle] = useState("");
-  const [firstMsg, setFirstMsg] = useState("");
-  const [replyText, setReplyText] = useState("");
-
-  const { data: threads = [], isLoading } = useQuery({
-    queryKey: ["doubt-threads"],
-    queryFn: () => getDoubtThreadsFn(),
-  });
-
-  const { data: subjects = [] } = useQuery({
-    queryKey: ["subjects"],
-    queryFn: () => getSubjectsFn(),
-    enabled: canPost,
-  });
-
-  const activeThread = selectedThread ?? threads[0] ?? null;
-
-  const { data: messages = [] } = useQuery({
-    queryKey: ["doubt-messages", activeThread?.id],
-    queryFn: () => getDoubtMessagesFn({ data: { threadId: activeThread!.id } }),
-    enabled: Boolean(activeThread?.id),
-  });
-
-  async function handleNewThread(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      const res = await createDoubtThreadFn({
-        data: {
-          subjectId: Number(subjectId || subjects[0]?.id),
-          title,
-          message: firstMsg,
-        },
-      });
-      toast.success("Question posted!");
-      setTitle("");
-      setFirstMsg("");
-      setShowNew(false);
-      await queryClient.invalidateQueries({ queryKey: ["doubt-threads"] });
-      const created = threads.find((t) => t.id === res.id);
-      if (created) setSelectedThread(created);
-    } catch {
-      toast.error("Could not post question.");
-    }
-  }
-
-  async function handleReply(e: React.FormEvent, resolve = false) {
-    e.preventDefault();
-    if (!activeThread || !replyText.trim()) return;
-    try {
-      await replyDoubtThreadFn({
-        data: { threadId: activeThread.id, message: replyText, resolve },
-      });
-      setReplyText("");
-      toast.success(resolve ? "Replied & marked resolved!" : "Reply sent!");
-      await queryClient.invalidateQueries({ queryKey: ["doubt-messages", activeThread.id] });
-      await queryClient.invalidateQueries({ queryKey: ["doubt-threads"] });
-    } catch {
-      toast.error("Could not send reply.");
-    }
-  }
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [asking, setAsking] = useState(false);
+  const threads = useQuery({ queryKey: ["doubt-threads"], queryFn: () => getDoubtThreadsFn(), refetchInterval: 60_000 });
+  const active = threads.data?.find((t) => t.id === selectedId) ?? threads.data?.[0];
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-academy-navy">
-            Doubts &amp; Discussion Chat
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Ask subject questions directly and get teacher clarifications.
-          </p>
-        </div>
-        {canPost && (
-          <button
-            type="button"
-            onClick={() => setShowNew((v) => !v)}
-            className="inline-flex items-center gap-2 rounded-xl bg-academy-navy text-white px-4 py-2.5 text-sm font-semibold cursor-pointer"
-          >
-            <Plus className="w-4 h-4" /> Ask a Doubt
+      <PageTitle title="Questions" note="Students ask, teachers answer.">
+        {user.role === "student" && !asking && (
+          <button type="button" className={primaryBtn} onClick={() => setAsking(true)}>
+            <Plus className="size-4" /> Ask a question
           </button>
         )}
-      </div>
+      </PageTitle>
+      {asking && (
+        <AskForm
+          onClose={(id) => {
+            setAsking(false);
+            if (id) setSelectedId(id);
+          }}
+        />
+      )}
+      {!active ? (
+        <div className="lms-card">
+          <ListState query={threads} empty="No questions yet." />
+        </div>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-3">
+          <div className="lms-card h-fit max-h-72 space-y-2 overflow-y-auto p-3 lg:max-h-[70dvh]">
+            {threads.data?.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={t.id === active.id}
+                onClick={() => setSelectedId(t.id)}
+                className={`w-full cursor-pointer rounded-xl border p-3 text-left ${t.id === active.id ? "border-academy-royal bg-blue-50/70" : "border-border hover:bg-slate-50"}`}
+              >
+                <span className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase text-academy-royal">
+                  {t.subjectName}
+                  {t.status === "resolved" && <CheckCircle2 className="size-4 text-emerald-600" aria-label="Answered" />}
+                </span>
+                <span className="mt-1 line-clamp-2 block break-words text-sm font-semibold text-academy-navy">{t.title}</span>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  {t.studentName}, {t.messageCount} messages
+                </span>
+              </button>
+            ))}
+          </div>
+          <Thread key={active.id} thread={active} />
+        </div>
+      )}
+    </div>
+  );
+}
 
-      {showNew && canPost && (
-        <form onSubmit={handleNewThread} className="lms-card p-6 space-y-3">
-          <div className="grid sm:grid-cols-2 gap-3">
-            <select
-              value={subjectId || String(subjects[0]?.id ?? "")}
-              onChange={(e) => setSubjectId(e.target.value)}
-              className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-            >
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>{s.name} ({s.className})</option>
-              ))}
-            </select>
-            <input
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Topic / Short Question Title"
-              className="h-10 rounded-xl border border-input px-3 text-sm"
-            />
-          </div>
+function Thread({ thread }: { thread: DoubtThreadItem }) {
+  const { user } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const isStaff = user.role === "admin" || user.role === "teacher";
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const messages = useQuery({
+    queryKey: ["doubt-messages", thread.id],
+    queryFn: () => getDoubtMessagesFn({ data: { threadId: thread.id } }),
+    refetchInterval: 20_000,
+  });
+
+  async function send(resolve: boolean) {
+    if (!reply.trim()) return;
+    setBusy(true);
+    const ok = await save(
+      () => replyDoubtThreadFn({ data: { threadId: thread.id, message: reply, resolve } }),
+      null,
+      "Your reply could not be sent.",
+    );
+    if (ok) setReply("");
+    await queryClient.invalidateQueries({ queryKey: ["doubt-messages", thread.id] });
+    await queryClient.invalidateQueries({ queryKey: ["doubt-threads"] });
+    setBusy(false);
+  }
+
+  return (
+    <section className="lms-card flex min-w-0 flex-col p-4 lg:col-span-2">
+      <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold text-academy-royal">{thread.subjectName}</p>
+          <h2 className="break-words font-display text-lg font-bold text-academy-navy">{thread.title}</h2>
+        </div>
+        <span
+          className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold ${thread.status === "resolved" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}
+        >
+          {thread.status === "resolved" ? "Answered" : "Open"}
+        </span>
+      </div>
+      {!messages.data ? (
+        <ListState query={messages} empty="" />
+      ) : (
+        <div className="space-y-3 py-4">
+          {messages.data.map((m) => {
+            const mine = m.senderId === user.id;
+            return (
+              <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+                <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${mine ? "bg-academy-navy text-white" : "bg-slate-100 text-slate-800"}`}>
+                  <p className={`mb-1 text-[11px] font-bold ${mine ? "text-amber-300" : "text-academy-royal"}`}>
+                    {m.senderName}
+                    {m.senderRole !== "student" && ` (${m.senderRole})`}
+                  </p>
+                  <p className="whitespace-pre-line break-words leading-relaxed">{m.message}</p>
+                  <p className={`mt-1 text-[11px] ${mine ? "text-blue-200" : "text-slate-500"}`}>{formatDateTimePK(m.createdAt)}</p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {user.role !== "parent" && (
+        <form
+          className="flex flex-wrap gap-2 border-t border-border pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send(false);
+          }}
+        >
           <textarea
-            required
-            rows={3}
-            value={firstMsg}
-            onChange={(e) => setFirstMsg(e.target.value)}
-            placeholder="Describe your question clearly..."
-            className="w-full rounded-xl border border-input p-3 text-sm"
+            rows={2}
+            aria-label="Your reply"
+            placeholder="Write a reply"
+            className={`${areaCls} min-h-16`}
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
           />
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowNew(false)} className="rounded-xl border px-4 py-2 text-sm cursor-pointer">Cancel</button>
-            <button type="submit" className="rounded-xl bg-academy-navy text-white px-5 py-2 text-sm font-semibold cursor-pointer">Post Question</button>
-          </div>
+          <button type="submit" disabled={busy || !reply.trim()} className={primaryBtn}>
+            <Send className="size-4" /> Send
+          </button>
+          {isStaff && thread.status !== "resolved" && (
+            <button type="button" disabled={busy || !reply.trim()} className={plainBtn} onClick={() => void send(true)}>
+              Send and mark answered
+            </button>
+          )}
         </form>
       )}
+    </section>
+  );
+}
 
-      <div className="grid lg:grid-cols-3 gap-6">
-        <div className="lms-card p-4 space-y-2 h-fit">
-          <h2 className="font-display font-bold text-sm text-academy-navy px-1">
-            Threads ({threads.length})
-          </h2>
-          {isLoading ? (
-            <p className="text-xs text-muted-foreground p-3">Loading…</p>
-          ) : threads.length === 0 ? (
-            <p className="text-xs text-muted-foreground p-3">No questions posted yet.</p>
-          ) : (
-            threads.map((t) => {
-              const selected = activeThread?.id === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSelectedThread(t)}
-                  className={`w-full text-left rounded-xl border p-3 transition cursor-pointer ${
-                    selected ? "border-academy-royal bg-blue-50/70" : "border-border hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-bold uppercase text-academy-royal">{t.subjectName}</span>
-                    {t.status === "resolved" && (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    )}
-                  </div>
-                  <p className="text-xs font-semibold text-academy-navy mt-1 line-clamp-2">{t.title}</p>
-                  <p className="text-[11px] text-muted-foreground mt-1">
-                    {t.studentName} • {t.messageCount} msgs
-                  </p>
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        <div className="lg:col-span-2 lms-card p-6 flex flex-col min-h-[420px]">
-          {!activeThread ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground text-sm">
-              <MessageSquare className="w-8 h-8 mb-2 text-slate-300" />
-              Select a thread to view messages.
-            </div>
-          ) : (
-            <>
-              <div className="pb-4 border-b border-border flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold text-academy-royal">{activeThread.subjectName}</p>
-                  <h3 className="font-display font-bold text-lg text-academy-navy">{activeThread.title}</h3>
-                </div>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-xs font-bold capitalize ${
-                    activeThread.status === "resolved"
-                      ? "bg-emerald-50 text-emerald-700"
-                      : "bg-amber-50 text-amber-700"
-                  }`}
-                >
-                  {activeThread.status}
-                </span>
-              </div>
-
-              <div className="flex-1 overflow-y-auto py-4 space-y-3">
-                {messages.map((m) => {
-                  const mine = m.senderId === user.id;
-                  return (
-                    <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
-                      <div
-                        className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm ${
-                          mine ? "bg-academy-navy text-white" : "bg-slate-100 text-slate-800"
-                        }`}
-                      >
-                        <p className={`text-[10px] font-bold uppercase mb-1 ${mine ? "text-amber-300" : "text-academy-royal"}`}>
-                          {m.senderName} • {m.senderRole}
-                        </p>
-                        <p className="leading-relaxed">{m.message}</p>
-                        <p className={`text-[10px] mt-1 ${mine ? "text-blue-200" : "text-slate-400"}`}>
-                          {formatDateTimePK(m.createdAt)}
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {canPost && (
-                <form onSubmit={(e) => handleReply(e, false)} className="pt-3 border-t border-border flex flex-wrap gap-2">
-                  <input
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="Type your reply..."
-                    className="flex-1 min-w-48 h-10 rounded-xl border border-input px-3.5 text-sm"
-                  />
-                  <button
-                    type="submit"
-                    className="h-10 rounded-xl bg-academy-navy text-white px-4 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" /> Send
-                  </button>
-                  {(user.role === "admin" || user.role === "teacher") && activeThread.status !== "resolved" && (
-                    <button
-                      type="button"
-                      onClick={(e) => handleReply(e, true)}
-                      className="h-10 rounded-xl bg-emerald-600 text-white px-4 text-xs font-semibold cursor-pointer"
-                    >
-                      Send &amp; Resolve
-                    </button>
-                  )}
-                </form>
-              )}
-            </>
-          )}
-        </div>
+function AskForm({ onClose }: { onClose: (id?: number) => void }) {
+  const queryClient = useQueryClient();
+  const [subjectId, setSubjectId] = useState("");
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const subjects = useQuery({ queryKey: ["subjects"], queryFn: () => getSubjectsFn() });
+  return (
+    <form
+      className="lms-card space-y-3 p-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        let id: number | undefined;
+        const ok = await save(
+          async () => {
+            id = (await createDoubtThreadFn({ data: { subjectId: Number(subjectId), title, message } })).id;
+          },
+          "Your question is sent.",
+          "Your question could not be sent.",
+        );
+        await queryClient.invalidateQueries({ queryKey: ["doubt-threads"] });
+        setBusy(false);
+        if (ok) onClose(id);
+      }}
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Subject">
+          <select required className={inputCls} value={subjectId} onChange={(e) => setSubjectId(e.target.value)}>
+            <option value="">Choose a subject</option>
+            {subjects.data
+              ?.filter((s) => s.hasAccess)
+              .map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+          </select>
+        </Field>
+        <Field label="Topic">
+          <input required maxLength={200} className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
       </div>
-    </div>
+      <Field label="Your question">
+        <textarea required rows={3} className={areaCls} value={message} onChange={(e) => setMessage(e.target.value)} />
+      </Field>
+      <div className="flex justify-end gap-2">
+        <button type="button" className={plainBtn} onClick={() => onClose()}>
+          Cancel
+        </button>
+        <button type="submit" disabled={busy} className={primaryBtn}>
+          {busy ? "Sending…" : "Send"}
+        </button>
+      </div>
+    </form>
   );
 }

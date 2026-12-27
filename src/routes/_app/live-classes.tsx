@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { ExternalLink, Plus, Video } from "lucide-react";
-import { createLiveClassFn, getLiveClassesFn } from "@/lib/portal-fns";
+import { ExternalLink, Plus, Trash2, Video } from "lucide-react";
+import { Field, ListState, PageTitle, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import { getSubjectsFn } from "@/lib/lms-fns";
+import { createLiveClassFn, deleteLiveClassFn, getLiveClassesFn } from "@/lib/portal-fns";
 import { formatDateTimePK } from "@/lib/utils";
 import type { LiveClassItem } from "@/lib/types";
 
@@ -16,168 +16,147 @@ function LiveClassesPage() {
   const { user } = Route.useRouteContext();
   const queryClient = useQueryClient();
   const canManage = user.role === "admin" || user.role === "teacher";
-
-  const [subjectId, setSubjectId] = useState("");
-  const [title, setTitle] = useState("");
-  const [platform, setPlatform] = useState<LiveClassItem["platform"]>("Zoom");
-  const [meetingUrl, setMeetingUrl] = useState("");
-  const [meetingId, setMeetingId] = useState("");
-  const [scheduledAt, setScheduledAt] = useState("");
-  const [durationMinutes, setDurationMinutes] = useState("45");
-
-  const { data: liveClasses = [], isLoading } = useQuery({
-    queryKey: ["live-classes"],
-    queryFn: () => getLiveClassesFn(),
-  });
-
-  const { data: subjects = [] } = useQuery({
-    queryKey: ["subjects"],
-    queryFn: () => getSubjectsFn(),
-    enabled: canManage,
-  });
-
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await createLiveClassFn({
-        data: {
-          subjectId: Number(subjectId || subjects[0]?.id),
-          title,
-          platform,
-          meetingUrl,
-          meetingId,
-          scheduledAt,
-          durationMinutes: Number(durationMinutes || 45),
-        },
-      });
-      toast.success("Live class scheduled!");
-      setTitle("");
-      setMeetingUrl("");
-      setMeetingId("");
-      setScheduledAt("");
-      await queryClient.invalidateQueries({ queryKey: ["live-classes"] });
-    } catch {
-      toast.error("Could not schedule live class.");
-    }
-  }
+  const [adding, setAdding] = useState(false);
+  const list = useQuery({ queryKey: ["live-classes"], queryFn: () => getLiveClassesFn() });
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-academy-navy">
-          Live Classes (Zoom / Google Meet)
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Join upcoming interactive online sessions with faculty.
-        </p>
-      </div>
-
-      {canManage && (
-        <form onSubmit={handleCreate} className="lms-card p-6 grid sm:grid-cols-3 gap-4">
-          <select
-            value={subjectId || String(subjects[0]?.id ?? "")}
-            onChange={(e) => setSubjectId(e.target.value)}
-            className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-          >
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.className})
-              </option>
-            ))}
-          </select>
-          <input
-            required
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Session Title"
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <select
-            value={platform}
-            onChange={(e) => setPlatform(e.target.value as LiveClassItem["platform"])}
-            className="h-10 rounded-xl border border-input bg-white px-3 text-sm"
-          >
-            <option value="Zoom">Zoom</option>
-            <option value="Google Meet">Google Meet</option>
-            <option value="Other">Other</option>
-          </select>
-          <input
-            required
-            value={meetingUrl}
-            onChange={(e) => setMeetingUrl(e.target.value)}
-            placeholder="https://zoom.us/j/... or meet.google.com/..."
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <input
-            value={meetingId}
-            onChange={(e) => setMeetingId(e.target.value)}
-            placeholder="Meeting ID / Passcode (optional)"
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <input
-            required
-            type="datetime-local"
-            value={scheduledAt}
-            onChange={(e) => setScheduledAt(e.target.value)}
-            className="h-10 rounded-xl border border-input px-3 text-sm"
-          />
-          <div className="sm:col-span-3 flex justify-end gap-2">
-            <input
-              type="number"
-              min={10}
-              value={durationMinutes}
-              onChange={(e) => setDurationMinutes(e.target.value)}
-              className="w-28 h-10 rounded-xl border border-input px-3 text-sm"
-              placeholder="Minutes"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-2 rounded-xl bg-academy-navy text-white px-5 h-10 text-sm font-semibold cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> Schedule Class
-            </button>
-          </div>
-        </form>
-      )}
-
-      {isLoading ? (
-        <div className="lms-card p-8 text-center text-sm text-muted-foreground">Loading…</div>
-      ) : liveClasses.length === 0 ? (
-        <div className="lms-card p-8 text-center text-sm text-muted-foreground">
-          No live classes scheduled yet.
+      <PageTitle title="Live Classes" note="Online classes on Zoom or Google Meet. All times are Pakistan time.">
+        {canManage && !adding && (
+          <button type="button" className={primaryBtn} onClick={() => setAdding(true)}>
+            <Plus className="size-4" /> Schedule class
+          </button>
+        )}
+      </PageTitle>
+      {adding && <LiveClassForm onClose={() => setAdding(false)} />}
+      {!list.data?.length ? (
+        <div className="lms-card">
+          <ListState query={list} empty="No live classes scheduled yet." />
         </div>
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {liveClasses.map((lc) => (
-            <div key={lc.id} className="lms-card p-5 space-y-3 flex flex-col justify-between">
-              <div className="space-y-1.5">
-                <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 text-sky-700 px-2.5 py-0.5 text-[11px] font-bold">
-                  <Video className="w-3 h-3" /> {lc.platform}
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {list.data.map((lc) => (
+            <div key={lc.id} className={`lms-card flex min-w-0 flex-col justify-between gap-3 p-5 ${lc.isOver ? "opacity-70" : ""}`}>
+              <div className="min-w-0 space-y-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-700">
+                  <Video className="size-3" /> {lc.platform}
                 </span>
-                <h3 className="font-display font-bold text-lg text-academy-navy">{lc.title}</h3>
+                <h3 className="break-words font-display text-lg font-bold text-academy-navy">{lc.title}</h3>
                 <p className="text-xs text-muted-foreground">
-                  {lc.subjectName} • {lc.className}
+                  {lc.subjectName}, {lc.className}
                 </p>
                 <p className="text-xs text-slate-600">By {lc.teacherName}</p>
-                <p className="text-xs font-semibold text-academy-royal pt-1">
+                <p className="pt-1 text-xs font-semibold text-academy-royal">
                   {formatDateTimePK(lc.scheduledAt)} ({lc.durationMinutes} min)
                 </p>
-                {lc.meetingId && (
-                  <p className="text-[11px] text-muted-foreground">Meeting ID: {lc.meetingId}</p>
+                {lc.meetingId && <p className="break-all text-xs text-muted-foreground">Meeting ID: {lc.meetingId}</p>}
+              </div>
+              <div className="flex gap-2">
+                {lc.isOver ? (
+                  <p className="flex min-h-11 flex-1 items-center justify-center rounded-xl bg-slate-100 text-xs font-semibold text-slate-600">
+                    Finished
+                  </p>
+                ) : (
+                  <a href={lc.meetingUrl} target="_blank" rel="noreferrer" className={`${primaryBtn} flex-1`}>
+                    Join class <ExternalLink className="size-4" />
+                  </a>
+                )}
+                {(user.role === "admin" || lc.teacherId === user.id) && (
+                  <button
+                    type="button"
+                    className={dangerBtn}
+                    aria-label={`Delete ${lc.title}`}
+                    onClick={async () => {
+                      if (!window.confirm(`Delete the live class "${lc.title}"?`)) return;
+                      await save(() => deleteLiveClassFn({ data: { id: lc.id } }), "Live class deleted.", "It could not be deleted.");
+                      await queryClient.invalidateQueries({ queryKey: ["live-classes"] });
+                    }}
+                  >
+                    <Trash2 className="size-4" />
+                  </button>
                 )}
               </div>
-              <a
-                href={lc.meetingUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-academy-navy hover:bg-academy-navy-light text-white py-2.5 text-xs font-semibold transition"
-              >
-                Join Live Session <ExternalLink className="w-3.5 h-3.5" />
-              </a>
             </div>
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+function LiveClassForm({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [form, setForm] = useState({
+    subjectId: "",
+    title: "",
+    platform: "Zoom" as LiveClassItem["platform"],
+    meetingUrl: "",
+    meetingId: "",
+    scheduledAt: "",
+    durationMinutes: "45",
+  });
+  const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
+  const [busy, setBusy] = useState(false);
+  const subjects = useQuery({ queryKey: ["subjects"], queryFn: () => getSubjectsFn() });
+  return (
+    <form
+      className="lms-card grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const ok = await save(
+          () =>
+            createLiveClassFn({
+              data: { ...form, subjectId: Number(form.subjectId), durationMinutes: Number(form.durationMinutes) },
+            }),
+          "Live class scheduled.",
+          "The live class could not be saved.",
+        );
+        await queryClient.invalidateQueries({ queryKey: ["live-classes"] });
+        setBusy(false);
+        if (ok) onClose();
+      }}
+    >
+      <Field label="Subject">
+        <select required className={inputCls} value={form.subjectId} onChange={(e) => set("subjectId", e.target.value)}>
+          <option value="">Choose a subject</option>
+          {subjects.data?.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name} ({s.className})
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Title">
+        <input required maxLength={200} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
+      </Field>
+      <Field label="Platform">
+        <select className={inputCls} value={form.platform} onChange={(e) => set("platform", e.target.value)}>
+          <option value="Zoom">Zoom</option>
+          <option value="Google Meet">Google Meet</option>
+          <option value="Other">Other</option>
+        </select>
+      </Field>
+      <Field label="Meeting link">
+        <input required inputMode="url" className={inputCls} value={form.meetingUrl} placeholder="https://zoom.us/j/..." onChange={(e) => set("meetingUrl", e.target.value)} />
+      </Field>
+      <Field label="Meeting ID or passcode (optional)">
+        <input maxLength={120} className={inputCls} value={form.meetingId} onChange={(e) => set("meetingId", e.target.value)} />
+      </Field>
+      <Field label="Date and time">
+        <input required type="datetime-local" className={inputCls} value={form.scheduledAt} onChange={(e) => set("scheduledAt", e.target.value)} />
+      </Field>
+      <Field label="Minutes">
+        <input required type="number" min={5} max={600} className={inputCls} value={form.durationMinutes} onChange={(e) => set("durationMinutes", e.target.value)} />
+      </Field>
+      <div className="flex items-end justify-end gap-2 sm:col-span-1 lg:col-span-2">
+        <button type="button" className={plainBtn} onClick={onClose}>
+          Cancel
+        </button>
+        <button type="submit" disabled={busy} className={primaryBtn}>
+          {busy ? "Saving…" : "Schedule"}
+        </button>
+      </div>
+    </form>
   );
 }
