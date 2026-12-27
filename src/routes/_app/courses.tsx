@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -15,6 +15,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { ProtectedVideoPlayer } from "@/components/ProtectedVideoPlayer";
 import {
   createLessonFn,
   deleteLessonFn,
@@ -29,26 +30,6 @@ import type { LessonItem, SubjectItem } from "@/lib/types";
 export const Route = createFileRoute("/_app/courses")({
   component: CoursesPage,
 });
-
-// Minimal YouTube IFrame API types for auto-completion tracking
-declare global {
-  interface Window {
-    YT?: {
-      Player: new (
-        element: HTMLElement | string,
-        options: {
-          videoId: string;
-          playerVars?: Record<string, string | number>;
-          events?: {
-            onStateChange?: (event: { data: number }) => void;
-          };
-        },
-      ) => { destroy: () => void };
-      PlayerState?: { ENDED: number };
-    };
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -85,9 +66,6 @@ function CoursesPage() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  const ytHostRef = useRef<HTMLDivElement | null>(null);
-  const ytPlayerRef = useRef<{ destroy: () => void } | null>(null);
-
   const { data: subjects = [], isLoading: loadingSubjects } = useQuery({
     queryKey: ["subjects"],
     queryFn: () => getSubjectsFn(),
@@ -121,84 +99,19 @@ function CoursesPage() {
       ? lessons.find((l) => l.id === activeLesson.id) ?? null
       : lessons[0] ?? null;
 
-  // Auto-mark lesson COMPLETED when student finishes watching the YouTube video!
-  useEffect(() => {
-    if (!currentLesson || currentLesson.videoProvider !== "youtube" || !currentLesson.youtubeId) {
-      return;
-    }
-
-    let cancelled = false;
-
-    function mountPlayer() {
-      if (cancelled || !ytHostRef.current || !window.YT?.Player || !currentLesson?.youtubeId) return;
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // ignore cleanup errors
-        }
-      }
-      ytHostRef.current.innerHTML = "";
-      const inner = document.createElement("div");
-      ytHostRef.current.appendChild(inner);
-
-      ytPlayerRef.current = new window.YT.Player(inner, {
-        videoId: currentLesson.youtubeId,
-        playerVars: {
-          rel: 0,
-          modestbranding: 1,
-          iv_load_policy: 3,
-          fs: 1,
-          playsinline: 1,
-        },
-        events: {
-          onStateChange: async (event: { data: number }) => {
-            // YT.PlayerState.ENDED === 0
-            if (event.data === 0 && user.role === "student" && !currentLesson.completed) {
-              try {
-                await toggleLessonCompleteFn({
-                  data: { lessonId: currentLesson.id, completed: true, watchPercent: 100 },
-                });
-                toast.success("Video complete! Status automatically updated to Completed.");
-                await queryClient.invalidateQueries({ queryKey: ["lessons", activeSubject?.id] });
-                await queryClient.invalidateQueries({ queryKey: ["subjects"] });
-              } catch {
-                // ignore network blip
-              }
-            }
-          },
-        },
+  async function handleAutoComplete() {
+    if (!currentLesson || user.role !== "student" || currentLesson.completed) return;
+    try {
+      await toggleLessonCompleteFn({
+        data: { lessonId: currentLesson.id, completed: true, watchPercent: 100 },
       });
+      toast.success("Video complete! Status automatically updated to Completed.");
+      await queryClient.invalidateQueries({ queryKey: ["lessons", activeSubject?.id] });
+      await queryClient.invalidateQueries({ queryKey: ["subjects"] });
+    } catch {
+      // ignore transient network blip
     }
-
-    if (window.YT?.Player) {
-      mountPlayer();
-    } else {
-      const prevCallback = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => {
-        prevCallback?.();
-        mountPlayer();
-      };
-      if (!document.getElementById("yt-iframe-api")) {
-        const script = document.createElement("script");
-        script.id = "yt-iframe-api";
-        script.src = "https://www.youtube.com/iframe_api";
-        document.body.appendChild(script);
-      }
-    }
-
-    return () => {
-      cancelled = true;
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // ignore
-        }
-        ytPlayerRef.current = null;
-      }
-    };
-  }, [currentLesson?.id, currentLesson?.youtubeId, user.role, activeSubject?.id]);
+  }
 
   async function handleAddLesson(e: React.FormEvent) {
     e.preventDefault();
@@ -420,7 +333,7 @@ function CoursesPage() {
                 <input
                   value={videoUrl}
                   onChange={(e) => setVideoUrl(e.target.value)}
-                  placeholder="Unlisted YouTube / Vimeo URL (Hidden from students)"
+                  placeholder="Private Video Lecture Link (Hidden from students)"
                   className="h-10 rounded-xl border border-input px-3 text-sm"
                 />
                 <input
@@ -517,15 +430,18 @@ function CoursesPage() {
               <div className="lg:col-span-2 space-y-5">
                 {currentLesson ? (
                   <>
-                    {/* Protected Video Player */}
-                    <div
-                      className="lms-card overflow-hidden select-none"
-                      onContextMenu={(e) => e.preventDefault()}
-                    >
-                      <div className="relative aspect-video bg-slate-950 overflow-hidden">
-                        {currentLesson.videoProvider === "youtube" && currentLesson.youtubeId ? (
-                          <div ref={ytHostRef} className="w-full h-full [&_iframe]:w-full [&_iframe]:h-full" />
-                        ) : currentLesson.embedUrl ? (
+                    {/* Protected Academy Branded Video Player (NO YouTube logo/controls/links!) */}
+                    <div className="lms-card overflow-hidden select-none">
+                      {currentLesson.videoProvider === "youtube" && currentLesson.youtubeId ? (
+                        <ProtectedVideoPlayer
+                          youtubeId={currentLesson.youtubeId}
+                          lessonTitle={currentLesson.title}
+                          watermarkText={`${user.name}${user.rollNo ? ` • ${user.rollNo}` : ` • ${user.email}`}`}
+                          isCompleted={Boolean(currentLesson.completed)}
+                          onComplete={handleAutoComplete}
+                        />
+                      ) : currentLesson.embedUrl ? (
+                        <div className="relative aspect-video bg-slate-950 overflow-hidden" onContextMenu={(e) => e.preventDefault()}>
                           <iframe
                             src={currentLesson.embedUrl}
                             title={currentLesson.title}
@@ -533,37 +449,19 @@ function CoursesPage() {
                             allow="autoplay; encrypted-media; fullscreen"
                             allowFullScreen
                           />
-                        ) : (
-                          <div className="w-full h-full bg-gradient-to-br from-academy-navy to-academy-navy-light text-white flex flex-col items-center justify-center p-6 text-center">
-                            <PlayCircle className="w-14 h-14 text-amber-300 mb-3" />
-                            <p className="font-display text-lg font-bold">{currentLesson.title}</p>
-                            <p className="text-xs text-blue-100/80 mt-1">
-                              No video attached. Open notes below.
-                            </p>
+                          <div className="pointer-events-none absolute top-4 right-4 z-20 rounded-md bg-black/40 px-2.5 py-1 text-[10px] font-semibold tracking-wide text-white/65">
+                            {user.name} {user.rollNo ? `• ${user.rollNo}` : `• ${user.email}`}
                           </div>
-                        )}
-
-                        {/* Top shield: blocks clicking YouTube title/share/watch-later */}
-                        {currentLesson.videoProvider === "youtube" && (
-                          <>
-                            <div
-                              className="absolute top-0 left-0 right-0 h-14 z-10 pointer-events-auto"
-                              onContextMenu={(e) => e.preventDefault()}
-                              title="Protected LMS Player"
-                            />
-                            {/* Bottom-right shield: blocks clicking YouTube logo to leave LMS */}
-                            <div
-                              className="absolute bottom-0 right-0 w-36 h-12 z-10 pointer-events-auto"
-                              onContextMenu={(e) => e.preventDefault()}
-                            />
-                          </>
-                        )}
-
-                        {/* Dynamic Anti-Leak Watermark (Name + Roll No) */}
-                        <div className="pointer-events-none absolute top-16 right-4 z-20 rounded-md bg-black/35 px-2.5 py-1 text-[10px] font-semibold tracking-wide text-white/60 backdrop-blur-[1px]">
-                          {user.name} {user.rollNo ? `• ${user.rollNo}` : `• ${user.email}`}
                         </div>
-                      </div>
+                      ) : (
+                        <div className="aspect-video bg-gradient-to-br from-academy-navy to-academy-navy-light text-white flex flex-col items-center justify-center p-6 text-center">
+                          <PlayCircle className="w-14 h-14 text-amber-300 mb-3" />
+                          <p className="font-display text-lg font-bold">{currentLesson.title}</p>
+                          <p className="text-xs text-blue-100/80 mt-1">
+                            No video attached. Open notes below.
+                          </p>
+                        </div>
+                      )}
 
                       <div className="p-6 space-y-4">
                         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
