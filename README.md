@@ -27,6 +27,11 @@ If the admin password is lost: set a new `ADMIN_PASSWORD` and `ADMIN_PASSWORD_RE
 ## Rules in the code
 - Attendance, exam results and monthly fees are kept in the Academy portal only. `src/lib/features.ts` turns these pages on for a customer without that portal.
 - Every server function checks who asks: `src/lib/server/access.ts` decides which classes a person may open. A class with a paid batch opens only after the payment is approved.
+- The LMS is for courses (Computer and Arts first), not for school classes.
+- Way of a student: the website form leads to `/apply`, where they choose a batch, e-mail and password. A free batch is approved at once, a paid one after the office has checked the fee. The admin can also add students under **Students**.
+- A course has weeks (`course_weeks`): a module title, topics, lectures, assignments and quizzes. Week 1 opens at the start date and time of the batch, then one more week every 7 days. Before that students see names only, no links.
+- The assignment of a week closes when that week of the batch ends. Things without a week are open from the start.
+- Live classes: "LMS video room" (needs `LIVE_KEY_ID` and `LIVE_PRIVATE_KEY`, see `.env.example`) and "YouTube Live" run inside the LMS; Zoom and Google Meet open in their own app. Students can join from 15 minutes before the start.
 - Dates are stored and shown in Pakistan time.
 - Nobody is marked present automatically.
 - A fee voucher is never overwritten. Its status follows from the money received.

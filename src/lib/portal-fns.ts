@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import * as input from "./input";
+import { LIVE_PLATFORMS, isInLms, type LiveMessage, type LivePlatform } from "./types";
 import type {
   AnnouncementItem,
   AttendanceRow,
@@ -12,6 +13,9 @@ import type {
 } from "./types";
 import { dbExec, dbQuery, marks, transaction } from "./server/db";
 import {
+  JOIN_LINK,
+  liveClassScope,
+  lockedError,
   ownStudentIds,
   requireOwnSubject,
   studentClasses,
@@ -22,7 +26,9 @@ import {
 } from "./server/access";
 import { announcementScope } from "./server/announcements";
 import { requireRole, requireUser } from "./server/auth";
-import { todayPK } from "./utils";
+import { countOnce, tooOften } from "./server/limits";
+import { liveRoom, liveRoomReady, type LiveRoom } from "./server/live-room";
+import { addDaysPK, parsePK, parseVideoSource, todayPK } from "./utils";
 
 async function requireTaughtClass(user: SessionUser, classId: number): Promise<void> {
   const taught = await taughtClassIds(user);
@@ -326,7 +332,7 @@ export const receiveFeeFn = createServerFn({ method: "POST" })
 
 export const getLiveClassesFn = createServerFn({ method: "GET" }).handler(async (): Promise<LiveClassItem[]> => {
   const user = await requireUser();
-  const scope = await subjectScope(user, "lc.teacher_id");
+  const scope = await liveClassScope(user);
   const rows = await dbQuery<{
     id: number;
     subject_id: number;
@@ -337,13 +343,15 @@ export const getLiveClassesFn = createServerFn({ method: "GET" }).handler(async 
     teacher_name: string;
     title: string;
     platform: LiveClassItem["platform"];
-    meeting_url: string;
+    meeting_url: string | null;
     meeting_id: string | null;
+    batch_title: string | null;
     scheduled_at: string;
     duration_minutes: number;
     is_over: number;
   }>(
-    `SELECT lc.id, lc.subject_id, lc.teacher_id, lc.title, lc.platform, lc.meeting_url, lc.meeting_id,
+    `SELECT lc.id, lc.subject_id, lc.teacher_id, lc.title, lc.platform,
+            ${scope.staff ? "lc.meeting_url" : JOIN_LINK} AS meeting_url, lc.meeting_id, b.title AS batch_title,
             lc.scheduled_at, lc.duration_minutes, s.name AS subject_name, s.class_id,
             c.name AS class_name, u.name AS teacher_name,
             DATE_ADD(lc.scheduled_at, INTERVAL lc.duration_minutes MINUTE) < NOW() AS is_over
@@ -351,6 +359,7 @@ export const getLiveClassesFn = createServerFn({ method: "GET" }).handler(async 
      JOIN subjects s ON s.id = lc.subject_id
      JOIN classes c ON c.id = s.class_id
      JOIN users u ON u.id = lc.teacher_id
+     LEFT JOIN batches b ON b.id = lc.batch_id
      WHERE ${scope.where}
      ORDER BY is_over ASC, IF(is_over, NULL, lc.scheduled_at) ASC, lc.scheduled_at DESC
      LIMIT 100`,
@@ -366,8 +375,11 @@ export const getLiveClassesFn = createServerFn({ method: "GET" }).handler(async 
     teacherName: r.teacher_name,
     title: r.title,
     platform: r.platform,
-    meetingUrl: r.meeting_url,
-    meetingId: r.meeting_id,
+    // Students open these on the page of the LMS and do not need the address
+    meetingUrl: r.meeting_url && !scope.staff && isInLms(r.platform) ? "lms" : r.meeting_url,
+    // The ID or passcode opens the class as well as the link does
+    meetingId: r.meeting_url ? r.meeting_id : null,
+    batchTitle: r.batch_title,
     scheduledAt: r.scheduled_at,
     durationMinutes: Number(r.duration_minutes),
     isOver: Boolean(Number(r.is_over)),
@@ -378,47 +390,172 @@ export const createLiveClassFn = createServerFn({ method: "POST" })
   .validator(
     (data: {
       subjectId: number;
+      /** Only for the students of one batch; empty: for the whole class. */
+      batchId?: number | null;
       title: string;
       platform: LiveClassItem["platform"];
       meetingUrl: string;
       meetingId?: string;
       scheduledAt: string;
       durationMinutes: number;
+      /** Repeat every week on these days (0 = Sunday) up to and including the last day. */
+      repeatDays?: number[];
+      repeatUntil?: string;
     }) => data,
   )
   .handler(async ({ data }) => {
     const user = await requireRole(["admin", "teacher"]);
     const subjectId = input.id(data.subjectId, "the subject");
-    await requireOwnSubject(user, subjectId);
-    const link = input.webLink(data.meetingUrl, "The meeting link");
-    if (!link) throw new Error("Please write the meeting link.");
-    await dbExec(
-      `INSERT INTO live_classes (subject_id, teacher_id, title, platform, meeting_url, meeting_id, scheduled_at, duration_minutes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
+    const classId = await requireOwnSubject(user, subjectId);
+    const batchId = data.batchId ? input.id(data.batchId, "the batch") : null;
+    if (batchId && !(await dbQuery("SELECT id FROM batches WHERE id = ? AND class_id = ?", [batchId, classId])).length) {
+      throw new Error("This batch belongs to another class.");
+    }
+    const platform = input.oneOf(data.platform, "the platform", LIVE_PLATFORMS);
+    let link: string | null = "lms";
+    if (platform === "LMS video room") {
+      if (!liveRoomReady()) throw new Error("The LMS video room is not set up yet.");
+    } else {
+      link = input.webLink(data.meetingUrl, "The link");
+      if (!link) throw new Error("Please write the link.");
+      if (platform === "YouTube Live" && !parseVideoSource(link).youtubeId) {
+        throw new Error("This is not a link to a YouTube video.");
+      }
+    }
+    const first = input.dateTime(data.scheduledAt, "Date and time");
+    const times = [first];
+    const days = (data.repeatDays ?? []).map(Number);
+    if (days.length > 0) {
+      const until = input.date(data.repeatUntil, "The last day");
+      const firstDay = first.slice(0, 10);
+      if (until < firstDay) throw new Error("The last day is before the first class.");
+      if (until > addDaysPK(firstDay, 366)) throw new Error("Please plan at most one year.");
+      for (let day = addDaysPK(firstDay, 1); day <= until; day = addDaysPK(day, 1)) {
+        if (days.includes(new Date(`${day}T00:00:00Z`).getUTCDay())) times.push(day + first.slice(10));
+      }
+    }
+    const rows = times.map((time) => [
         subjectId,
+        batchId,
         user.id,
         input.text(data.title, "the title", 200),
-        input.oneOf(data.platform, "the platform", ["Zoom", "Google Meet", "Other"] as const),
+        platform,
         link,
         input.optionalText(data.meetingId, "The meeting ID", 120),
-        input.dateTime(data.scheduledAt, "Date and time"),
+        time,
         input.whole(data.durationMinutes, "Minutes", 5, 600),
-      ],
+    ]);
+    await dbExec(
+      `INSERT INTO live_classes (subject_id, batch_id, teacher_id, title, platform, meeting_url, meeting_id, scheduled_at, duration_minutes)
+       VALUES ${rows.map((r) => `(${marks(r)})`).join(", ")}`,
+      rows.flat(),
     );
+    return { ok: true, count: rows.length };
+  });
+
+/** Can classes be held in the video room of the LMS? */
+export const getLiveOptionsFn = createServerFn({ method: "GET" }).handler(async () => {
+  await requireRole(["admin", "teacher"]);
+  return { room: liveRoomReady() };
+});
+
+/** The class, if this person may be in it now. Staff may come at any time, students from 15 minutes before. */
+async function requireLiveClass(user: SessionUser, id: unknown) {
+  const scope = await liveClassScope(user);
+  const [row] = await dbQuery<{
+    id: number;
+    title: string;
+    platform: LivePlatform;
+    meeting_url: string;
+    teacher_id: number;
+    ends_at: string;
+    is_early: number;
+    is_over: number;
+  }>(
+    `SELECT lc.id, lc.title, lc.platform, lc.meeting_url, lc.teacher_id,
+            DATE_ADD(lc.scheduled_at, INTERVAL lc.duration_minutes MINUTE) AS ends_at,
+            NOW() < DATE_SUB(lc.scheduled_at, INTERVAL 15 MINUTE) AS is_early,
+            NOW() > DATE_ADD(lc.scheduled_at, INTERVAL lc.duration_minutes MINUTE) AS is_over
+     FROM live_classes lc JOIN subjects s ON s.id = lc.subject_id
+     WHERE lc.id = ? AND ${scope.where}`,
+    [input.id(id, "the live class"), ...scope.params],
+  );
+  if (!row || !isInLms(row.platform)) throw new Error("FORBIDDEN");
+  if (!scope.staff && Number(row.is_early)) throw new Error("This class opens 15 minutes before it starts.");
+  if (!scope.staff && Number(row.is_over)) throw new Error("This class is over.");
+  return row;
+}
+
+export interface LiveVisit {
+  title: string;
+  youtubeId: string | null;
+  room: LiveRoom | null;
+}
+
+export const joinLiveClassFn = createServerFn({ method: "POST" })
+  .validator((data: { id: number }) => data)
+  .handler(async ({ data }): Promise<LiveVisit> => {
+    const user = await requireUser();
+    const live = await requireLiveClass(user, data.id);
+    if (live.platform === "YouTube Live") {
+      return { title: live.title, youtubeId: parseVideoSource(live.meeting_url).youtubeId, room: null };
+    }
+    const moderator = user.role === "admin" || live.teacher_id === user.id;
+    const room = liveRoom(live.id, { id: user.id, name: user.name, moderator }, parsePK(live.ends_at));
+    if (!room) throw new Error("The LMS video room is not set up yet.");
+    return { title: live.title, youtubeId: null, room };
+  });
+
+/** The newest questions and answers beside a YouTube class. */
+export const getLiveMessagesFn = createServerFn({ method: "GET" })
+  .validator((data: { id: number }) => data)
+  .handler(async ({ data }): Promise<LiveMessage[]> => {
+    const user = await requireUser();
+    const live = await requireLiveClass(user, data.id);
+    const rows = await dbQuery<{ id: number; user_id: number; name: string; role: string; message: string }>(
+      `SELECT m.id, m.user_id, m.message, u.name, u.role
+       FROM live_messages m JOIN users u ON u.id = m.user_id
+       WHERE m.live_class_id = ? ORDER BY m.id DESC LIMIT 100`,
+      [live.id],
+    );
+    return rows.reverse().map((r) => ({
+      id: r.id,
+      name: r.name,
+      isTeacher: r.role === "teacher" || r.role === "admin",
+      isMine: r.user_id === user.id,
+      message: r.message,
+    }));
+  });
+
+export const sendLiveMessageFn = createServerFn({ method: "POST" })
+  .validator((data: { id: number; message: string }) => data)
+  .handler(async ({ data }) => {
+    const user = await requireRole(["admin", "teacher", "student"]);
+    const live = await requireLiveClass(user, data.id);
+    const message = input.text(data.message, "your message", 500);
+    const key = `live|${user.id}`;
+    if (tooOften(key, 100)) throw new Error("Too many messages. Please wait a few minutes.");
+    countOnce(key);
+    await dbExec("INSERT INTO live_messages (live_class_id, user_id, message) VALUES (?, ?, ?)", [
+      live.id,
+      user.id,
+      message,
+    ]);
     return { ok: true };
   });
 
 /** Admin: any. Teacher: what they made themselves. */
 export const deleteLiveClassFn = createServerFn({ method: "POST" })
-  .validator((data: { id: number }) => data)
+  .validator((data: { id: number; andLater?: boolean }) => data)
   .handler(async ({ data }) => {
     const user = await requireRole(["admin", "teacher"]);
-    const res = await dbExec("DELETE FROM live_classes WHERE id = ? AND (teacher_id = ? OR ? = 'admin')", [
-      input.id(data.id, "the live class"),
-      user.id,
-      user.role,
-    ]);
+    const res = await dbExec(
+      `DELETE lc FROM live_classes lc JOIN live_classes x ON x.id = ?
+       WHERE (lc.id = x.id OR (? AND lc.subject_id = x.subject_id AND lc.batch_id <=> x.batch_id
+              AND lc.teacher_id = x.teacher_id AND lc.title = x.title AND lc.scheduled_at >= x.scheduled_at))
+         AND (x.teacher_id = ? OR ? = 'admin')`,
+      [input.id(data.id, "the live class"), data.andLater ? 1 : 0, user.id, user.role],
+    );
     if (res.affectedRows === 0) throw new Error("FORBIDDEN");
     return { ok: true };
   });
@@ -587,8 +724,9 @@ export const createDoubtThreadFn = createServerFn({ method: "POST" })
     const title = input.text(data.title, "the question title", 200);
     const message = input.text(data.message, "the question", 5000);
     const [subject] = await dbQuery<{ class_id: number }>("SELECT class_id FROM subjects WHERE id = ?", [subjectId]);
-    const { open } = await studentClasses([user.id]);
-    if (!subject || !open.includes(subject.class_id)) throw new Error("PAYMENT_REQUIRED");
+    const access = await studentClasses([user.id]);
+    if (!subject) throw new Error("This subject was not found.");
+    if (!access.open.includes(subject.class_id)) throw lockedError(access, subject.class_id);
     return transaction(async (tx) => {
       const res = await dbExec(
         "INSERT INTO doubt_threads (subject_id, student_id, title) VALUES (?, ?, ?)",

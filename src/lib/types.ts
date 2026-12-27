@@ -3,7 +3,10 @@
 export type UserRole = "admin" | "teacher" | "student" | "parent";
 /** Kind of course. The admin may write any other when adding a class. */
 export type AcademicStream = string;
-export const COURSE_TYPES = ["Science", "Commerce", "Arts", "Computer"];
+/** Payment method of a student who applied and has not sent a payment yet. */
+export const NOT_PAID = "Not paid yet";
+
+export const COURSE_TYPES = ["Computer", "Arts"];
 
 export interface SessionUser {
   id: number;
@@ -37,6 +40,11 @@ export interface BatchItem {
   stream: AcademicStream;
   feeAmount: number;
   startDate: string;
+  /** "16:00" */
+  startTime: string;
+  /** Date and time at which the lectures open: "2027-01-15 16:00:00" */
+  startsAt: string;
+  hasStarted: boolean;
   endDate: string | null;
   description: string | null;
   paymentInstructions: string | null;
@@ -62,6 +70,7 @@ export interface BatchEnrollmentAdminRow {
   studentId: number;
   studentName: string;
   studentEmail: string;
+  studentPhone: string | null;
   rollNo: string | null;
   paymentMethod: string;
   transactionId: string | null;
@@ -86,14 +95,32 @@ export interface SubjectItem {
   lessonCount?: number;
   completedCount?: number;
   hasAccess?: boolean;
-  accessReason?: string | null;
+  /** Set while a batch of the student has not started yet. */
+  opensAt?: string | null;
+}
+
+/** One week of a course: its module and what belongs to it. */
+export interface CourseWeek {
+  /** Null: things that belong to no week and are open from the start. */
+  id: number | null;
+  weekNo: number | null;
+  title: string;
+  topics: string | null;
+  open: boolean;
+  opensAt: string | null;
+  endsAt: string | null;
+  lessons: { id: number; title: string; durationMinutes: number; completed: boolean }[];
+  assignments: { id: number; title: string; done: boolean; closed: boolean }[];
+  quizzes: { id: number; title: string; done: boolean }[];
 }
 
 export interface LessonAssignmentSummary {
   id: number;
   title: string;
   instructions: string;
-  dueDate: string;
+  /** Null for staff if the work belongs to a week: every batch has its own dates. */
+  dueDate: string | null;
+  closed: boolean;
   maxMarks: number;
   mySubmission: AssignmentSubmission | null;
 }
@@ -101,6 +128,7 @@ export interface LessonAssignmentSummary {
 export interface LessonItem {
   id: number;
   subjectId: number;
+  weekId: number | null;
   chapterTitle: string;
   title: string;
   description: string | null;
@@ -131,7 +159,11 @@ export interface AssignmentItem {
   title: string;
   instructions: string;
   attachmentUrl: string | null;
-  dueDate: string;
+  /** Null for staff if the work belongs to a week: every batch has its own dates. */
+  dueDate: string | null;
+  weekNo: number | null;
+  /** The week is over: nothing can be handed in any more. */
+  closed: boolean;
   maxMarks: number;
   submissionCount?: number;
   mySubmission?: AssignmentSubmission | null;
@@ -168,6 +200,7 @@ export interface QuizItem {
   className: string;
   teacherName: string;
   title: string;
+  weekNo: number | null;
   description: string | null;
   timeLimitMinutes: number;
   totalMarks: number;
@@ -244,6 +277,19 @@ export interface FeeVoucherRow {
   paidAt: string | null;
 }
 
+/** The first two open on a page of the LMS, the others in their own app. */
+export const LIVE_PLATFORMS = ["LMS video room", "YouTube Live", "Zoom", "Google Meet", "Other"] as const;
+export type LivePlatform = (typeof LIVE_PLATFORMS)[number];
+export const isInLms = (platform: string) => platform === "LMS video room" || platform === "YouTube Live";
+
+export interface LiveMessage {
+  id: number;
+  name: string;
+  isTeacher: boolean;
+  isMine: boolean;
+  message: string;
+}
+
 export interface LiveClassItem {
   id: number;
   subjectId: number;
@@ -253,12 +299,14 @@ export interface LiveClassItem {
   teacherId: number;
   teacherName: string;
   title: string;
-  platform: "Zoom" | "Google Meet" | "Other";
-  meetingUrl: string;
+  platform: LivePlatform;
+  /** Students get the link from 15 minutes before the class. */
+  meetingUrl: string | null;
   meetingId: string | null;
   scheduledAt: string;
   durationMinutes: number;
   isOver: boolean;
+  batchTitle: string | null;
 }
 
 export interface AnnouncementItem {

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as ApplyRouteImport } from './routes/apply'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppAdminRouteImport } from './routes/_app/admin'
 import { Route as AppAnnouncementsRouteImport } from './routes/_app/announcements'
@@ -24,6 +25,8 @@ import { Route as AppFeesRouteImport } from './routes/_app/fees'
 import { Route as AppLiveClassesRouteImport } from './routes/_app/live-classes'
 import { Route as AppQuizzesRouteImport } from './routes/_app/quizzes'
 import { Route as AppResultsRouteImport } from './routes/_app/results'
+import { Route as AppStudentsRouteImport } from './routes/_app/students'
+import { Route as AppLiveIdRouteImport } from './routes/_app/live.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -32,6 +35,11 @@ const IndexRoute = IndexRouteImport.update({
 } as any)
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApplyRoute = ApplyRouteImport.update({
+  id: '/apply',
+  path: '/apply',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -99,9 +107,20 @@ const AppResultsRoute = AppResultsRouteImport.update({
   path: '/results',
   getParentRoute: () => AppRoute,
 } as any)
+const AppStudentsRoute = AppStudentsRouteImport.update({
+  id: '/students',
+  path: '/students',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppLiveIdRoute = AppLiveIdRouteImport.update({
+  id: '/live/$id',
+  path: '/live/$id',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/apply': typeof ApplyRoute
   '/login': typeof LoginRoute
   '/admin': typeof AppAdminRoute
   '/announcements': typeof AppAnnouncementsRoute
@@ -115,9 +134,12 @@ export interface FileRoutesByFullPath {
   '/live-classes': typeof AppLiveClassesRoute
   '/quizzes': typeof AppQuizzesRoute
   '/results': typeof AppResultsRoute
+  '/students': typeof AppStudentsRoute
+  '/live/$id': typeof AppLiveIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/apply': typeof ApplyRoute
   '/login': typeof LoginRoute
   '/admin': typeof AppAdminRoute
   '/announcements': typeof AppAnnouncementsRoute
@@ -131,11 +153,14 @@ export interface FileRoutesByTo {
   '/live-classes': typeof AppLiveClassesRoute
   '/quizzes': typeof AppQuizzesRoute
   '/results': typeof AppResultsRoute
+  '/students': typeof AppStudentsRoute
+  '/live/$id': typeof AppLiveIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_app': typeof AppRouteWithChildren
+  '/apply': typeof ApplyRoute
   '/login': typeof LoginRoute
   '/_app/admin': typeof AppAdminRoute
   '/_app/announcements': typeof AppAnnouncementsRoute
@@ -149,11 +174,14 @@ export interface FileRoutesById {
   '/_app/live-classes': typeof AppLiveClassesRoute
   '/_app/quizzes': typeof AppQuizzesRoute
   '/_app/results': typeof AppResultsRoute
+  '/_app/students': typeof AppStudentsRoute
+  '/_app/live/$id': typeof AppLiveIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/apply'
     | '/login'
     | '/admin'
     | '/announcements'
@@ -167,9 +195,12 @@ export interface FileRouteTypes {
     | '/live-classes'
     | '/quizzes'
     | '/results'
+    | '/students'
+    | '/live/$id'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/apply'
     | '/login'
     | '/admin'
     | '/announcements'
@@ -183,10 +214,13 @@ export interface FileRouteTypes {
     | '/live-classes'
     | '/quizzes'
     | '/results'
+    | '/students'
+    | '/live/$id'
   id:
     | '__root__'
     | '/'
     | '/_app'
+    | '/apply'
     | '/login'
     | '/_app/admin'
     | '/_app/announcements'
@@ -200,11 +234,14 @@ export interface FileRouteTypes {
     | '/_app/live-classes'
     | '/_app/quizzes'
     | '/_app/results'
+    | '/_app/students'
+    | '/_app/live/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AppRoute: typeof AppRouteWithChildren
+  ApplyRoute: typeof ApplyRoute
   LoginRoute: typeof LoginRoute
 }
 
@@ -222,6 +259,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/apply': {
+      id: '/apply'
+      path: '/apply'
+      fullPath: '/apply'
+      preLoaderRoute: typeof ApplyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -315,6 +359,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppResultsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/students': {
+      id: '/_app/students'
+      path: '/students'
+      fullPath: '/students'
+      preLoaderRoute: typeof AppStudentsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/live/$id': {
+      id: '/_app/live/$id'
+      path: '/live/$id'
+      fullPath: '/live/$id'
+      preLoaderRoute: typeof AppLiveIdRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -331,6 +389,8 @@ interface AppRouteChildren {
   AppLiveClassesRoute: typeof AppLiveClassesRoute
   AppQuizzesRoute: typeof AppQuizzesRoute
   AppResultsRoute: typeof AppResultsRoute
+  AppStudentsRoute: typeof AppStudentsRoute
+  AppLiveIdRoute: typeof AppLiveIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -346,6 +406,8 @@ const AppRouteChildren: AppRouteChildren = {
   AppLiveClassesRoute: AppLiveClassesRoute,
   AppQuizzesRoute: AppQuizzesRoute,
   AppResultsRoute: AppResultsRoute,
+  AppStudentsRoute: AppStudentsRoute,
+  AppLiveIdRoute: AppLiveIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
@@ -353,6 +415,7 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AppRoute: AppRouteWithChildren,
+  ApplyRoute: ApplyRoute,
   LoginRoute: LoginRoute,
 }
 export const routeTree = rootRouteImport

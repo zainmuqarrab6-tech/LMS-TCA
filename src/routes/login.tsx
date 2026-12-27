@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { Link, createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { BookOpen, GraduationCap, ShieldCheck, Users, ArrowRight, Eye, EyeOff } from "lucide-react";
 import { getCurrentUserFn, loginFn } from "@/lib/auth-fns";
@@ -179,7 +179,12 @@ function LoginPage() {
             </form>
 
             <p className="border-t border-border pt-4 text-xs text-muted-foreground">
-              No account yet, or password forgotten? Please contact the academy office.
+              New student?{" "}
+              <Link to="/apply" className="inline-flex min-h-11 items-center font-semibold text-academy-royal underline">
+                Apply for a batch
+              </Link>
+              <br />
+              Password forgotten? Please contact the academy office.
             </p>
           </div>
         </div>

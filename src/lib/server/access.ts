@@ -1,6 +1,7 @@
 import type { SessionUser } from "../types";
 import { dbQuery, marks } from "./db";
 import { getLinkedStudentIds } from "./auth";
+import { addDaysPK, parsePK } from "../utils";
 
 /** Classes a student belongs to: the one set by the office and those of approved batches. */
 const STUDENT_CLASSES = `
@@ -10,30 +11,96 @@ const STUDENT_CLASSES = `
   JOIN batches b ON b.id = be.batch_id WHERE be.status = 'approved'`;
 
 export interface ClassAccess {
-  /** All classes of the student. */
+  /** All classes of the student, also those that are still locked. */
   mine: number[];
-  /** Those of them whose lectures, tests and links may be opened. */
+  /** Paid or given by the office; the batch may start later. */
+  member: number[];
+  /** Those whose lectures, tests and links may be opened now. */
   open: number[];
+  /** When a class opens, for members whose batch has not started: "2027-01-15 16:00:00". */
+  opensAt: Map<number, string>;
+  /** From when the weeks of a course are counted. Missing: there is no start, so every week is open. */
+  startsAt: Map<number, string>;
 }
 
-/** A class with a paid batch opens only after the payment is approved. */
+/** Week 2 opens 7 days after the start of the batch, at the same time of day, and ends when week 3 opens. */
+export function weekTimes(access: ClassAccess, classId: number, weekNo: number | null) {
+  const start = access.startsAt.get(classId);
+  const classOpen = access.open.includes(classId);
+  if (!weekNo || !start) return { opensAt: null, endsAt: null, open: classOpen, over: false };
+  const after = (weeks: number) => addDaysPK(start.slice(0, 10), weeks * 7) + start.slice(10);
+  const opensAt = after(weekNo - 1);
+  const endsAt = after(weekNo);
+  const now = Date.now();
+  return { opensAt, endsAt, open: classOpen && parsePK(opensAt).getTime() <= now, over: parsePK(endsAt).getTime() <= now };
+}
+
+/**
+ * Who may open what:
+ * - in an approved batch: from its start date and time;
+ * - applied for a batch: after the payment is approved;
+ * - put into a class by the office: at once, unless that class has a paid batch.
+ */
 export async function studentClasses(studentIds: number[]): Promise<ClassAccess> {
-  if (studentIds.length === 0) return { mine: [], open: [] };
-  const rows = await dbQuery<{ class_id: number; is_open: number }>(
-    `SELECT sc.class_id,
-            (NOT EXISTS (SELECT 1 FROM batches b
-                         WHERE b.class_id = sc.class_id AND b.is_active = 1 AND b.fee_amount > 0)
-             OR EXISTS (SELECT 1 FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
-                        WHERE b.class_id = sc.class_id AND be.student_id = sc.student_id
-                          AND be.status = 'approved')) AS is_open
-     FROM (${STUDENT_CLASSES}) sc
-     WHERE sc.student_id IN (${marks(studentIds)})`,
+  const access: ClassAccess = { mine: [], member: [], open: [], opensAt: new Map(), startsAt: new Map() };
+  if (studentIds.length === 0) return access;
+  const rows = await dbQuery<{
+    student_id: number;
+    class_id: number;
+    status: "office" | "approved" | "pending";
+    starts_at: string | null;
+    started: number;
+    paid: number;
+  }>(
+    `SELECT x.*, EXISTS (SELECT 1 FROM batches p
+                         WHERE p.class_id = x.class_id AND p.is_active = 1 AND p.fee_amount > 0) AS paid
+     FROM (
+       SELECT u.id AS student_id, u.class_id, 'office' AS status, TIMESTAMP(c.start_date) AS starts_at, 0 AS started
+       FROM users u JOIN classes c ON c.id = u.class_id WHERE u.role = 'student' AND u.class_id IS NOT NULL
+       UNION ALL
+       SELECT be.student_id, b.class_id, be.status, TIMESTAMP(b.start_date, b.start_time),
+              TIMESTAMP(b.start_date, b.start_time) <= NOW()
+       FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
+       WHERE be.status IN ('approved', 'pending')
+     ) x
+     WHERE x.student_id IN (${marks(studentIds)})`,
     studentIds,
   );
-  return {
-    mine: [...new Set(rows.map((r) => r.class_id))],
-    open: [...new Set(rows.filter((r) => Number(r.is_open)).map((r) => r.class_id))],
+  const mine = new Set(rows.map((r) => r.class_id));
+  const member = new Set<number>();
+  const open = new Set<number>();
+  // Of two children in one class, the one who is further on counts
+  const always = new Set<number>();
+  const count = (classId: number, start: string | null) => {
+    if (!start) always.add(classId);
+    const known = access.startsAt.get(classId);
+    if (start && (!known || start < known)) access.startsAt.set(classId, start);
   };
+  for (const key of new Set(rows.map((r) => `${r.student_id}-${r.class_id}`))) {
+    const own = rows.filter((r) => `${r.student_id}-${r.class_id}` === key);
+    const classId = own[0]!.class_id;
+    const approved = own.filter((r) => r.status === "approved");
+    if (approved.length === 0) {
+      if (own.some((r) => r.status === "office" && !Number(r.paid))) {
+        member.add(classId);
+        open.add(classId);
+        count(classId, own.find((r) => r.status === "office")!.starts_at);
+      }
+      continue;
+    }
+    member.add(classId);
+    count(classId, approved.map((r) => r.starts_at!).sort()[0]!);
+    if (approved.some((r) => Number(r.started))) {
+      open.add(classId);
+      continue;
+    }
+    const first = [...approved.map((r) => r.starts_at!), access.opensAt.get(classId)].filter(Boolean).sort()[0]!;
+    access.opensAt.set(classId, first);
+  }
+  // A parent with two children in one class sees it as soon as one child may
+  for (const classId of open) access.opensAt.delete(classId);
+  for (const classId of always) access.startsAt.delete(classId);
+  return { ...access, mine: [...mine], member: [...member], open: [...open] };
 }
 
 /** The students a student or parent account is about; null for staff. */
@@ -60,6 +127,41 @@ export async function subjectScope(
   return open.length > 0
     ? { where: `s.class_id IN (${marks(open)})`, params: open }
     : { where: "1 = 0", params: [] };
+}
+
+/** The join link is given to students from 15 minutes before a live class until its end. */
+export const JOIN_LINK = `IF(NOW() BETWEEN DATE_SUB(lc.scheduled_at, INTERVAL 15 MINUTE)
+  AND DATE_ADD(lc.scheduled_at, INTERVAL lc.duration_minutes MINUTE), lc.meeting_url, NULL)`;
+
+/**
+ * Live classes (alias "lc", subject "s") this person may see. Students see the timetable of their
+ * classes also before the batch starts, and classes for one batch only if they are in it.
+ */
+export async function liveClassScope(
+  user: SessionUser,
+): Promise<{ where: string; params: (number | string)[]; staff: boolean }> {
+  const studentIds = await ownStudentIds(user);
+  if (!studentIds) return { ...(await subjectScope(user, "lc.teacher_id")), staff: true };
+  const { open, opensAt } = await studentClasses(studentIds);
+  // Classes held before the batch starts belong to the batches before it
+  const waiting = [...opensAt];
+  const of = [
+    ...(open.length > 0 ? [`s.class_id IN (${marks(open)})`] : []),
+    ...waiting.map(() => "(s.class_id = ? AND lc.scheduled_at >= ?)"),
+  ];
+  if (of.length === 0) return { where: "1 = 0", params: [], staff: false };
+  return {
+    where: `(${of.join(" OR ")}) AND (lc.batch_id IS NULL OR EXISTS (
+      SELECT 1 FROM batch_enrollments be WHERE be.batch_id = lc.batch_id AND be.status = 'approved'
+        AND be.student_id IN (${marks(studentIds)})))`,
+    params: [...open, ...waiting.flat(), ...studentIds],
+    staff: false,
+  };
+}
+
+/** Why a class is closed for its student. */
+export function lockedError(access: ClassAccess, classId: number): Error {
+  return new Error(access.opensAt.has(classId) ? "NOT_STARTED" : "PAYMENT_REQUIRED");
 }
 
 /** Admin: every subject. Teacher: only the subjects given to them. */

@@ -1,9 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import * as input from "./input";
+import { isInLms } from "./types";
 import type { SessionUser, UserRole } from "./types";
 import { dbExec, dbQuery, marks, transaction } from "./server/db";
-import { ownStudentIds, subjectScope, studentClasses, taughtClassIds } from "./server/access";
+import { JOIN_LINK, liveClassScope, ownStudentIds, subjectScope, studentClasses, taughtClassIds, weekTimes } from "./server/access";
 import {
   clearSessionCookie,
   getSessionUser,
@@ -13,6 +14,7 @@ import {
   setSessionCookie,
   verifyPassword,
 } from "./server/auth";
+import { countOnce, forget, tooOften } from "./server/limits";
 import { announcementScope } from "./server/announcements";
 
 export const getCurrentUserFn = createServerFn({ method: "GET" }).handler(
@@ -25,25 +27,6 @@ export const getCurrentUserFn = createServerFn({ method: "GET" }).handler(
   },
 );
 
-/** Passwords that were printed in the first version of this project: anybody could know them. */
-const PUBLISHED_PASSWORDS = ["Academy123!", "Teacher123!", "Student123!", "Parent123!", "ChangeMe123!"];
-
-const FAIL_WINDOW_MS = 15 * 60_000;
-const failures = new Map<string, { count: number; since: number }>();
-
-function tooManyFailures(key: string, limit: number): boolean {
-  const entry = failures.get(key);
-  if (entry && Date.now() - entry.since > FAIL_WINDOW_MS) failures.delete(key);
-  return (failures.get(key)?.count ?? 0) >= limit;
-}
-
-function countFailure(key: string) {
-  if (failures.size > 5000) failures.clear();
-  const entry = failures.get(key);
-  if (entry) entry.count++;
-  else failures.set(key, { count: 1, since: Date.now() });
-}
-
 let unknownUserHash = "";
 
 export const loginFn = createServerFn({ method: "POST" })
@@ -55,7 +38,7 @@ export const loginFn = createServerFn({ method: "POST" })
 
     const address = (getRequestHeader("x-forwarded-for") || "").split(",")[0]!.trim();
     const pairKey = `${email}|${address}`;
-    if (tooManyFailures(pairKey, 8) || tooManyFailures(email, 40)) {
+    if (tooOften(pairKey, 8) || tooOften(email, 40)) {
       return { ok: false, error: "Too many wrong tries. Please wait 15 minutes and try again." };
     }
 
@@ -68,15 +51,15 @@ export const loginFn = createServerFn({ method: "POST" })
       unknownUserHash ||= hashPassword("nobody");
       const correct = verifyPassword(password, user?.password_hash ?? unknownUserHash);
       if (!user || !user.is_active || !correct) {
-        countFailure(pairKey);
-        countFailure(email);
+        countOnce(pairKey);
+        countOnce(email);
         return { ok: false, error: "Invalid email or password." };
       }
-      if (process.env["NODE_ENV"] === "production" && PUBLISHED_PASSWORDS.includes(password)) {
+      if (process.env["NODE_ENV"] === "production" && input.PUBLISHED_PASSWORDS.includes(password)) {
         return { ok: false, error: "This is an old demo password. Please ask the office for a new one." };
       }
-      failures.delete(pairKey);
-      failures.delete(email);
+      forget(pairKey);
+      forget(email);
       setSessionCookie(user.id, user.password_hash);
       return { ok: true, name: user.name };
     } catch (err) {
@@ -101,7 +84,6 @@ export const changeMyPasswordFn = createServerFn({ method: "POST" })
     if (!row || !verifyPassword(String(data.current || ""), row.password_hash)) {
       throw new Error("The current password is not correct.");
     }
-    if (PUBLISHED_PASSWORDS.includes(next)) throw new Error("Please choose another password.");
     const hash = hashPassword(next);
     await dbExec("UPDATE users SET password_hash = ? WHERE id = ?", [hash, user.id]);
     setSessionCookie(user.id, hash);
@@ -115,7 +97,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
     Number((await dbQuery<{ cnt: number }>(sql, params))[0]?.cnt ?? 0);
 
   const byAssignment = await subjectScope(user, "a.teacher_id");
-  const byLive = await subjectScope(user, "lc.teacher_id");
+  const byLive = await liveClassScope(user);
   const news = await announcementScope(user);
 
   let subjectCount: Promise<number>;
@@ -143,15 +125,28 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
         : Promise.resolve(0);
   }
 
+  // Work that can still be handed in: until its date, or until its week of the batch ends
+  const access = user.role === "student" || user.role === "parent" ? await studentClasses(studentIds) : null;
+  const openAssignments = dbQuery<{ class_id: number; week_no: number | null; in_time: number | null }>(
+    `SELECT s.class_id, w.week_no, a.due_date >= NOW() AS in_time
+     FROM assignments a JOIN subjects s ON s.id = a.subject_id LEFT JOIN course_weeks w ON w.id = a.week_id
+     WHERE ${byAssignment.where}`,
+    byAssignment.params,
+  ).then(
+    (rows) =>
+      rows.filter((a) => {
+        if (!a.week_no) return Number(a.in_time) === 1;
+        if (!access) return true;
+        const week = weekTimes(access, a.class_id, a.week_no);
+        return week.open && !week.over;
+      }).length,
+  );
+
   const [subjects, totalStudents, pendingAssignments, openDoubts, announcements, liveClasses] =
     await Promise.all([
       subjectCount,
       studentCount,
-      count(
-        `SELECT COUNT(*) AS cnt FROM assignments a JOIN subjects s ON s.id = a.subject_id
-         WHERE a.due_date >= NOW() AND ${byAssignment.where}`,
-        byAssignment.params,
-      ),
+      openAssignments,
       user.role === "admin" || user.role === "teacher"
         ? count(
             `SELECT COUNT(*) AS cnt FROM doubt_threads dt JOIN subjects s ON s.id = dt.subject_id
@@ -178,12 +173,13 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
         title: string;
         subject_name: string;
         platform: string;
-        meeting_url: string;
+        meeting_url: string | null;
         scheduled_at: string;
         duration_minutes: number;
         teacher_name: string;
       }>(
-        `SELECT lc.id, lc.title, s.name AS subject_name, lc.platform, lc.meeting_url,
+        `SELECT lc.id, lc.title, s.name AS subject_name, lc.platform,
+                ${byLive.staff ? "lc.meeting_url" : JOIN_LINK} AS meeting_url,
                 lc.scheduled_at, lc.duration_minutes, u.name AS teacher_name
          FROM live_classes lc
          JOIN subjects s ON s.id = lc.subject_id
@@ -229,7 +225,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       title: lc.title,
       subjectName: lc.subject_name,
       platform: lc.platform,
-      meetingUrl: lc.meeting_url,
+      meetingUrl: lc.meeting_url && isInLms(lc.platform) ? "lms" : lc.meeting_url,
       scheduledAt: lc.scheduled_at,
       durationMinutes: Number(lc.duration_minutes),
       teacherName: lc.teacher_name,

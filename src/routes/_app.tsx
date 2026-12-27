@@ -21,6 +21,7 @@ import {
   Receipt,
   Settings,
   Timer,
+  Users,
   Video,
   X,
 } from "lucide-react";
@@ -61,6 +62,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/fees", label: "Fee Status", icon: Receipt, schoolRecord: true, roles: ["admin", "student", "parent"] },
   { to: "/announcements", label: "Announcements", icon: Megaphone },
   { to: "/doubts", label: "Questions", icon: MessageSquare },
+  { to: "/students", label: "Students", icon: Users, roles: ["admin"] },
   { to: "/admin", label: "Admin Setup", icon: Settings, roles: ["admin"] },
 ];
 

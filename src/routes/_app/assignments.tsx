@@ -2,6 +2,7 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, ClipboardList, Download, ExternalLink, Plus, Send, Trash2 } from "lucide-react";
+import { WeekSelect } from "@/components/WeekSelect";
 import { SubmitWork } from "@/components/SubmitWork";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
@@ -13,7 +14,7 @@ import {
   getSubmissionsFn,
   gradeSubmissionFn,
 } from "@/lib/lms-fns";
-import { formatDateTimePK, saveFile } from "@/lib/utils";
+import { courseName, formatDateTimePK, saveFile } from "@/lib/utils";
 import type { AssignmentItem, AssignmentSubmission } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/assignments")({
@@ -50,7 +51,7 @@ function AssignmentsPage() {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-academy-royal">
-                    {a.subjectName}, {a.className}
+                    {courseName(a.subjectName, a.className)}
                   </p>
                   <h3 className="mt-0.5 break-words font-display text-lg font-bold text-academy-navy">{a.title}</h3>
                 </div>
@@ -60,7 +61,11 @@ function AssignmentsPage() {
               </div>
               <p className="whitespace-pre-line break-words text-sm text-muted-foreground">{a.instructions}</p>
               <p className="flex flex-wrap justify-between gap-2 border-t border-border pt-2 text-xs text-slate-600">
-                <span>Due: {formatDateTimePK(a.dueDate)}</span>
+                <span>
+                  {a.weekNo ? `Week ${a.weekNo}` : ""}
+                  {a.weekNo && a.dueDate ? ", " : ""}
+                  {a.dueDate ? `${a.weekNo ? "hand in before" : "Due:"} ${formatDateTimePK(a.dueDate)}` : ""}
+                </span>
                 <span>By {a.teacherName}</span>
               </p>
               <div className="flex flex-wrap items-center gap-2">
@@ -94,7 +99,12 @@ function AssignmentsPage() {
                     {a.mySubmission.status === "graded" ? `Marks: ${a.mySubmission.marksObtained} / ${a.maxMarks}` : "Handed in"}
                   </span>
                 )}
-                {user.role === "student" && a.mySubmission?.status !== "graded" && (
+                {user.role === "student" && a.closed && !a.mySubmission && (
+                  <span className="inline-flex min-h-11 items-center rounded-xl bg-rose-50 px-3 text-xs font-semibold text-rose-700">
+                    This week is over, closed
+                  </span>
+                )}
+                {user.role === "student" && !a.closed && a.mySubmission?.status !== "graded" && (
                   <button type="button" className={a.mySubmission ? plainBtn : primaryBtn} onClick={() => setSelected(a)}>
                     <Send className="size-4" /> {a.mySubmission ? "Change" : "Hand in"}
                   </button>
@@ -157,7 +167,7 @@ function SubmissionCard({ submission: s, assignment }: { submission: AssignmentS
   const [marks, setMarks] = useState(s.marksObtained === null ? "" : String(s.marksObtained));
   const [feedback, setFeedback] = useState(s.feedback ?? "");
   const [busy, setBusy] = useState(false);
-  const late = s.submittedAt > assignment.dueDate;
+  const late = assignment.dueDate !== null && s.submittedAt > assignment.dueDate;
   return (
     <li className="space-y-3 rounded-xl border border-border p-3">
       <div>
@@ -223,7 +233,7 @@ function SubmissionCard({ submission: s, assignment }: { submission: AssignmentS
 
 function AssignmentForm({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
-  const [form, setForm] = useState({ subjectId: "", title: "", instructions: "", attachmentUrl: "", dueDate: "", maxMarks: "20" });
+  const [form, setForm] = useState({ subjectId: "", weekId: "", title: "", instructions: "", attachmentUrl: "", dueDate: "", maxMarks: "20" });
   const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
   const [busy, setBusy] = useState(false);
   const subjects = useQuery({ queryKey: ["subjects"], queryFn: () => getSubjectsFn() });
@@ -234,7 +244,7 @@ function AssignmentForm({ onClose }: { onClose: () => void }) {
         e.preventDefault();
         setBusy(true);
         const ok = await save(
-          () => createAssignmentFn({ data: { ...form, subjectId: Number(form.subjectId), maxMarks: Number(form.maxMarks) } }),
+          () => createAssignmentFn({ data: { ...form, subjectId: Number(form.subjectId), weekId: Number(form.weekId) || null, maxMarks: Number(form.maxMarks) } }),
           "Assignment published.",
           "The assignment could not be saved.",
         );
@@ -244,7 +254,7 @@ function AssignmentForm({ onClose }: { onClose: () => void }) {
       }}
     >
       <Field label="Subject">
-        <select required className={inputCls} value={form.subjectId} onChange={(e) => set("subjectId", e.target.value)}>
+        <select required className={inputCls} value={form.subjectId} onChange={(e) => setForm((f) => ({ ...f, subjectId: e.target.value, weekId: "" }))}>
           <option value="">Choose a subject</option>
           {subjects.data?.map((s) => (
             <option key={s.id} value={s.id}>
@@ -253,12 +263,15 @@ function AssignmentForm({ onClose }: { onClose: () => void }) {
           ))}
         </select>
       </Field>
+      <WeekSelect subjectId={Number(form.subjectId)} value={form.weekId} onChange={(v) => set("weekId", v)} />
       <Field label="Title">
         <input required maxLength={200} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
       </Field>
+      {!form.weekId && (
       <Field label="Due date and time">
         <input required type="datetime-local" className={inputCls} value={form.dueDate} onChange={(e) => set("dueDate", e.target.value)} />
       </Field>
+      )}
       <Field label="Marks">
         <input required type="number" min={1} max={1000} className={inputCls} value={form.maxMarks} onChange={(e) => set("maxMarks", e.target.value)} />
       </Field>

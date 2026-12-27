@@ -1,14 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, Circle, ExternalLink, FileText, Lock, Pencil, PlayCircle, Plus, Trash2 } from "lucide-react";
+import { CheckCircle2, Circle, ClipboardList, ExternalLink, FileText, Lock, Pencil, PlayCircle, Plus, Trash2 } from "lucide-react";
 import { ProtectedVideoPlayer } from "@/components/ProtectedVideoPlayer";
 import { SubmitWork } from "@/components/SubmitWork";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
-import { deleteLessonFn, getLessonsFn, getSubjectsFn, saveLessonFn, toggleLessonCompleteFn } from "@/lib/lms-fns";
-import { cn, formatDateTimePK } from "@/lib/utils";
-import type { LessonAssignmentSummary, LessonItem, SubjectItem } from "@/lib/types";
+import { deleteLessonFn, deleteWeekFn, getLessonsFn, getOutlineFn, getSubjectsFn, saveLessonFn, saveWeekFn, toggleLessonCompleteFn } from "@/lib/lms-fns";
+import { cn, formatDateTimePK, refreshAt } from "@/lib/utils";
+import type { CourseWeek, LessonAssignmentSummary, LessonItem, SubjectItem } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/courses")({
   component: CoursesPage,
@@ -17,15 +17,19 @@ export const Route = createFileRoute("/_app/courses")({
 function CoursesPage() {
   const { user } = Route.useRouteContext();
   const [subjectId, setSubjectId] = useState<number | null>(null);
-  const subjects = useQuery({ queryKey: ["subjects"], queryFn: () => getSubjectsFn() });
+  const subjects = useQuery({
+    queryKey: ["subjects"], queryFn: () => getSubjectsFn(),
+    // Locked subjects open by themselves at the start of the batch
+    refetchInterval: (q) => refreshAt((q.state.data ?? []).map((s) => s.opensAt)),
+  });
   const subject = subjects.data?.find((s) => s.id === subjectId) ?? subjects.data?.[0];
 
   return (
     <div className="space-y-6">
-      <PageTitle title="Courses & Lectures" note="Choose a subject, then watch its lectures." />
+      <PageTitle title="Courses & Lectures" note="A new week opens every 7 days from the start of your batch." />
       {!subject ? (
         <div className="lms-card">
-          <ListState query={subjects} empty="No subjects yet." />
+          <ListState query={subjects} empty="No courses yet." />
         </div>
       ) : (
         <>
@@ -50,7 +54,8 @@ function CoursesPage() {
                   </span>
                   <span className="mt-1 block truncate font-display text-base font-bold">{s.name}</span>
                   <span className={cn("block truncate text-xs", active ? "text-blue-100" : "text-muted-foreground")}>
-                    {s.className}, {total} {total === 1 ? "lecture" : "lectures"}
+                    {s.className === s.name ? "" : `${s.className}, `}
+                    {total} {total === 1 ? "lecture" : "lectures"}
                   </span>
                   {user.role === "student" && s.hasAccess && total > 0 && (
                     <span className={cn("mt-1 block text-xs font-semibold", active ? "text-amber-300" : "text-emerald-700")}>
@@ -64,22 +69,238 @@ function CoursesPage() {
           {subject.hasAccess ? (
             <Lectures key={subject.id} subject={subject} />
           ) : (
-            <div className="lms-card space-y-4 p-8 text-center">
+            <>
+            <div className="lms-card space-y-4 p-5 text-center sm:p-8">
               <Lock className="mx-auto size-8 text-amber-600" />
-              <h2 className="font-display text-xl font-bold text-academy-navy">These lectures are locked</h2>
+              <h2 className="font-display text-xl font-bold text-academy-navy">
+                {subject.opensAt ? `Opens on ${formatDateTimePK(subject.opensAt)}` : "These lectures are locked"}
+              </h2>
               <p className="mx-auto max-w-md text-sm text-muted-foreground">
-                {user.role === "parent"
+                {subject.opensAt
+                  ? "The batch has not started yet. Week 1 opens by itself at this time."
+                  : user.role === "parent"
                   ? "They open when the batch payment is approved. Your child can send the payment details."
                   : "They open when your batch payment is approved."}
               </p>
-              <Link to="/batches" className={primaryBtn}>
-                Go to batches
+              <Link to={subject.opensAt ? "/live-classes" : "/batches"} className={primaryBtn}>
+                {subject.opensAt ? "Live classes" : "Go to batches"}
               </Link>
             </div>
+            <Outline key={subject.id} subject={subject} />
+            </>
           )}
         </>
       )}
     </div>
+  );
+}
+
+/** Weeks and topics of a course. Locked ones show when they open; the server sends no links for them. */
+function Outline({
+  subject,
+  lessonId,
+  onOpen,
+  onEdit,
+}: {
+  subject: SubjectItem;
+  lessonId?: number;
+  onOpen?: (lessonId: number) => void;
+  onEdit?: (week: CourseWeek) => void;
+}) {
+  const outline = useOutline(subject.id);
+  if (!outline.data) return null;
+  return (
+    <div className="space-y-4">
+      {outline.data.map((week) => (
+        <section key={week.id ?? 0} className="lms-card min-w-0 space-y-2 p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              {week.weekNo && <p className="text-xs font-bold text-academy-royal">Week {week.weekNo}</p>}
+              <h3 className="break-words font-display text-base font-bold text-academy-navy">{week.title}</h3>
+              {!week.open && (
+                <p className="mt-0.5 text-xs font-semibold text-amber-800">
+                  {week.opensAt ? `Opens on ${formatDateTimePK(week.opensAt)}` : "Locked"}
+                </p>
+              )}
+            </div>
+            {!week.open ? (
+              <Lock className="size-4 shrink-0 text-amber-600" aria-label="Locked" />
+            ) : (
+              onEdit &&
+              week.id !== null && (
+                <button type="button" className={cn(plainBtn, "shrink-0")} aria-label={`Edit week ${week.weekNo}`} onClick={() => onEdit(week)}>
+                  <Pencil className="size-4" />
+                </button>
+              )
+            )}
+          </div>
+          {week.topics && (
+            <ul className="list-disc space-y-0.5 pl-5 text-sm text-slate-600">
+              {week.topics
+                .split("\n")
+                .filter((t) => t.trim())
+                .map((topic, i) => (
+                  <li key={i} className="break-words">
+                    {topic.trim()}
+                  </li>
+                ))}
+            </ul>
+          )}
+          {week.lessons.map((l) =>
+            week.open && onOpen ? (
+              <button
+                key={l.id}
+                type="button"
+                aria-pressed={l.id === lessonId}
+                onClick={() => {
+                  onOpen(l.id);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className={cn(
+                  "flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left",
+                  l.id === lessonId ? "border-academy-royal bg-blue-50/70" : "border-border hover:bg-slate-50",
+                )}
+              >
+                {l.completed ? (
+                  <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-label="Done" />
+                ) : (
+                  <PlayCircle className="size-4 shrink-0 text-academy-blue" />
+                )}
+                <ItemName title={l.title} note={l.durationMinutes > 0 ? `${l.durationMinutes} min` : ""} />
+              </button>
+            ) : (
+              <LockedItem key={l.id} title={l.title} note={l.durationMinutes > 0 ? `${l.durationMinutes} min` : ""} />
+            ),
+          )}
+          {week.assignments.map((a) => (
+            <WeekLink
+              key={`a${a.id}`}
+              to="/assignments"
+              open={week.open}
+              title={a.title}
+              note={
+                a.done
+                  ? "Assignment, handed in"
+                  : a.closed
+                    ? "Assignment, closed"
+                    : week.open && week.endsAt
+                      ? `Assignment, hand in before ${formatDateTimePK(week.endsAt)}`
+                      : "Assignment, for this week"
+              }
+            />
+          ))}
+          {week.quizzes.map((q) => (
+            <WeekLink key={`q${q.id}`} to="/quizzes" open={week.open} title={q.title} note={q.done ? "Quiz, taken" : "Quiz"} />
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function useOutline(subjectId: number) {
+  return useQuery({
+    queryKey: ["outline", subjectId],
+    queryFn: () => getOutlineFn({ data: { subjectId } }),
+    // The next week opens by itself
+    refetchInterval: (q) => refreshAt((q.state.data ?? []).filter((w) => !w.open).map((w) => w.opensAt)),
+  });
+}
+
+function ItemName({ title, note }: { title: string; note: string }) {
+  return (
+    <span className="min-w-0 flex-1">
+      <span className="block break-words text-sm font-semibold text-academy-navy">{title}</span>
+      {note && <span className="block text-xs text-muted-foreground">{note}</span>}
+    </span>
+  );
+}
+
+function LockedItem({ title, note }: { title: string; note: string }) {
+  return (
+    <p className="flex min-h-11 items-center gap-3 rounded-xl bg-slate-50 px-3 py-2">
+      <Lock className="size-4 shrink-0 text-amber-600" aria-label="Locked" />
+      <ItemName title={title} note={note} />
+    </p>
+  );
+}
+
+function WeekLink({ to, open, title, note }: { to: "/assignments" | "/quizzes"; open: boolean; title: string; note: string }) {
+  if (!open) return <LockedItem title={title} note={note} />;
+  return (
+    <Link to={to} className="flex min-h-12 items-center gap-2.5 rounded-xl border border-border px-3 py-2 hover:bg-slate-50">
+      <ClipboardList className="size-4 shrink-0 text-academy-gold" />
+      <ItemName title={title} note={note} />
+    </Link>
+  );
+}
+
+function WeekDialog({
+  subject,
+  week,
+  nextNo,
+  onDone,
+  onClose,
+}: {
+  subject: SubjectItem;
+  week: CourseWeek | null;
+  nextNo: number;
+  onDone: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState({
+    weekNo: String(week?.weekNo ?? nextNo),
+    title: week?.title ?? "",
+    topics: week?.topics ?? "",
+  });
+  const [busy, setBusy] = useState(false);
+  async function run(work: () => Promise<unknown>, done: string, failed: string) {
+    setBusy(true);
+    const ok = await save(work, done, failed);
+    if (ok) await onDone();
+    setBusy(false);
+    if (ok) onClose();
+  }
+  return (
+    <Modal title={week ? `Edit week ${week.weekNo}` : `New week: ${subject.name}`} onClose={onClose}>
+      <form
+        className="grid gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run(
+            () => saveWeekFn({ data: { ...form, weekNo: Number(form.weekNo), id: week?.id, subjectId: subject.id } }),
+            "Week saved.",
+            "The week could not be saved.",
+          );
+        }}
+      >
+        <Field label="Week number">
+          <input required type="number" min={1} max={104} className={inputCls} value={form.weekNo} onChange={(e) => setForm({ ...form, weekNo: e.target.value })} />
+        </Field>
+        <Field label="Module title">
+          <input required maxLength={160} className={inputCls} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+        </Field>
+        <Field label="Topics, one on each line (optional)">
+          <textarea rows={6} maxLength={5000} className={areaCls} value={form.topics} onChange={(e) => setForm({ ...form, topics: e.target.value })} />
+        </Field>
+        <button type="submit" disabled={busy} className={primaryBtn}>
+          {busy ? "Saving…" : "Save week"}
+        </button>
+        {week?.id && (
+          <button
+            type="button"
+            disabled={busy}
+            className={dangerBtn}
+            onClick={() => {
+              if (!window.confirm(`Delete week ${week.weekNo}?`)) return;
+              void run(() => deleteWeekFn({ data: { id: week.id!, subjectId: subject.id } }), "Week deleted.", "The week could not be deleted.");
+            }}
+          >
+            <Trash2 className="size-4" /> Delete week
+          </button>
+        )}
+      </form>
+    </Modal>
   );
 }
 
@@ -89,93 +310,92 @@ function Lectures({ subject }: { subject: SubjectItem }) {
   const canManage = user.role === "admin" || user.role === "teacher";
   const [lessonId, setLessonId] = useState<number | null>(null);
   const [editing, setEditing] = useState<LessonItem | "new" | null>(null);
+  const [week, setWeek] = useState<CourseWeek | "new" | null>(null);
+  const outline = useOutline(subject.id);
+  const openWeeks = outline.data?.filter((w) => w.open).length ?? 0;
   const lessons = useQuery({
-    queryKey: ["lessons", subject.id],
+    // A newly opened week brings its lectures
+    queryKey: ["lessons", subject.id, openWeeks],
     queryFn: () => getLessonsFn({ data: { subjectId: subject.id } }),
+    placeholderData: keepPreviousData,
   });
-  const lesson = lessons.data?.find((l) => l.id === lessonId) ?? lessons.data?.[0];
-  const chapters = [...new Set(lessons.data?.map((l) => l.chapterTitle))];
+  // Without a choice: the first lecture that is not finished, so a student goes on where they stopped
+  const lesson =
+    lessons.data?.find((l) => l.id === lessonId) ??
+    (user.role === "student" ? lessons.data?.find((l) => !l.completed) : undefined) ??
+    lessons.data?.[0];
+  const shown = lesson?.id;
+  // Finishing a lecture must not jump to the next one by itself
+  useEffect(() => {
+    if (shown && lessonId === null) setLessonId(shown);
+  }, [shown, lessonId]);
   const reload = async () => {
     await queryClient.invalidateQueries({ queryKey: ["lessons", subject.id] });
+    await queryClient.invalidateQueries({ queryKey: ["outline", subject.id] });
     await queryClient.invalidateQueries({ queryKey: ["subjects"] });
   };
+  const weeks = outline.data?.filter((w) => w.id !== null) ?? [];
 
   return (
     <>
       {canManage && (
-        <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
-          <Plus className="size-4" /> Add lecture
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={primaryBtn} onClick={() => setWeek("new")}>
+            <Plus className="size-4" /> Add week
+          </button>
+          <button type="button" className={plainBtn} onClick={() => setEditing("new")}>
+            <Plus className="size-4" /> Add lecture
+          </button>
+        </div>
       )}
-      {!lesson ? (
-        <div className="lms-card">
-          <ListState query={lessons} empty="No lectures in this subject yet." />
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="min-w-0 space-y-3 lg:col-span-2">
+          {lesson ? (
+            <>
+              <Lecture key={lesson.id} lesson={lesson} onChange={reload} />
+              {canManage && (
+                <div className="flex gap-2">
+                  <button type="button" className={`${plainBtn} flex-1`} onClick={() => setEditing(lesson)}>
+                    <Pencil className="size-4" /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    className={`${dangerBtn} flex-1`}
+                    onClick={async () => {
+                      if (!window.confirm(`Delete the lecture "${lesson.title}"? Its assignment and the work of students stay.`)) return;
+                      await save(() => deleteLessonFn({ data: { id: lesson.id } }), "Lecture deleted.", "It could not be deleted.");
+                      await reload();
+                    }}
+                  >
+                    <Trash2 className="size-4" /> Delete
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="lms-card">
+              <ListState
+                query={lessons}
+                empty={canManage ? "No lectures yet. Add the weeks of the course first, then the lectures." : "No lecture is open yet."}
+              />
+            </div>
+          )}
         </div>
-      ) : (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="min-w-0 lg:col-span-2">
-            <Lecture key={lesson.id} lesson={lesson} onChange={reload} />
-          </div>
-          <div className="lms-card h-fit min-w-0 space-y-4 p-4">
-            <h3 className="font-display text-base font-bold text-academy-navy">All lectures ({lessons.data?.length})</h3>
-            {chapters.map((chapter) => (
-              <div key={chapter} className="space-y-1.5">
-                <p className="break-words text-xs font-bold text-slate-600">{chapter}</p>
-                {lessons.data
-                  ?.filter((l) => l.chapterTitle === chapter)
-                  .map((l) => (
-                    <button
-                      key={l.id}
-                      type="button"
-                      aria-pressed={l.id === lesson.id}
-                      onClick={() => {
-                        setLessonId(l.id);
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                      }}
-                      className={cn(
-                        "flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left",
-                        l.id === lesson.id ? "border-academy-royal bg-blue-50/70" : "border-border hover:bg-slate-50",
-                      )}
-                    >
-                      {l.completed ? (
-                        <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-label="Done" />
-                      ) : (
-                        <PlayCircle className="size-4 shrink-0 text-academy-blue" />
-                      )}
-                      <span className="min-w-0">
-                        <span className="line-clamp-2 break-words text-sm font-semibold text-academy-navy">{l.title}</span>
-                        <span className="block text-xs text-muted-foreground">
-                          {[l.durationMinutes > 0 && `${l.durationMinutes} min`, l.assignment && "assignment"].filter(Boolean).join(", ")}
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-              </div>
-            ))}
-            {canManage && (
-              <div className="flex gap-2 border-t border-border pt-3">
-                <button type="button" className={`${plainBtn} flex-1`} onClick={() => setEditing(lesson)}>
-                  <Pencil className="size-4" /> Edit
-                </button>
-                <button
-                  type="button"
-                  className={`${dangerBtn} flex-1`}
-                  onClick={async () => {
-                    if (!window.confirm(`Delete the lecture "${lesson.title}"? Its assignment and the work of students stay.`)) return;
-                    await save(() => deleteLessonFn({ data: { id: lesson.id } }), "Lecture deleted.", "It could not be deleted.");
-                    await reload();
-                  }}
-                >
-                  <Trash2 className="size-4" /> Delete
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+        <Outline subject={subject} lessonId={lesson?.id} onOpen={setLessonId} onEdit={canManage ? setWeek : undefined} />
+      </div>
+      {week && (
+        <WeekDialog
+          subject={subject}
+          week={week === "new" ? null : week}
+          nextNo={Math.max(0, ...weeks.map((w) => w.weekNo ?? 0)) + 1}
+          onDone={reload}
+          onClose={() => setWeek(null)}
+        />
       )}
       {editing && (
         <LessonDialog
           subject={subject}
+          weeks={weeks}
           lesson={editing === "new" ? null : editing}
           onDone={reload}
           onClose={() => setEditing(null)}
@@ -291,7 +511,7 @@ function LectureTask({ task, onChange }: { task: LessonAssignmentSummary; onChan
           <p className="text-xs font-bold text-academy-royal">Assignment of this lecture</p>
           <h3 className="break-words font-display text-lg font-bold text-academy-navy">{task.title}</h3>
           <p className="mt-1 whitespace-pre-line break-words text-sm text-muted-foreground">{task.instructions}</p>
-          <p className="mt-1 text-xs text-slate-600">Due: {formatDateTimePK(task.dueDate)}</p>
+          <p className="mt-1 text-xs text-slate-600">{task.dueDate ? `Hand in before ${formatDateTimePK(task.dueDate)}` : "Handed in during its week"}</p>
         </div>
         <span className="shrink-0 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">{task.maxMarks} marks</span>
       </div>
@@ -304,7 +524,10 @@ function LectureTask({ task, onChange }: { task: LessonAssignmentSummary; onChan
           {done.feedback && <p className="break-words">Teacher: {done.feedback}</p>}
         </div>
       )}
-      {user.role === "student" && done?.status !== "graded" && (
+      {user.role === "student" && !done && task.closed && (
+        <p className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">This week is over, the assignment is closed.</p>
+      )}
+      {user.role === "student" && !task.closed && done?.status !== "graded" && (
         <SubmitWork key={done?.submittedAt ?? "new"} assignmentId={task.id} submission={done} onDone={onChange} />
       )}
     </section>
@@ -313,17 +536,20 @@ function LectureTask({ task, onChange }: { task: LessonAssignmentSummary; onChan
 
 function LessonDialog({
   subject,
+  weeks,
   lesson,
   onDone,
   onClose,
 }: {
   subject: SubjectItem;
+  weeks: CourseWeek[];
   lesson: LessonItem | null;
   onDone: () => Promise<void>;
   onClose: () => void;
 }) {
   const [form, setForm] = useState({
-    chapterTitle: lesson?.chapterTitle ?? "",
+    // A new lecture usually belongs to the newest week
+    weekId: String((lesson ? lesson.weekId : weeks.at(-1)?.id) ?? ""),
     title: lesson?.title ?? "",
     description: lesson?.description ?? "",
     videoUrl: lesson?.videoUrl ?? "",
@@ -354,6 +580,7 @@ function LessonDialog({
                   ...form,
                   id: lesson?.id,
                   subjectId: subject.id,
+                  weekId: Number(form.weekId) || null,
                   durationMinutes: Number(form.durationMinutes),
                   inlineAssignmentMaxMarks: Number(form.inlineAssignmentMaxMarks),
                 },
@@ -366,8 +593,15 @@ function LessonDialog({
           if (ok) onClose();
         }}
       >
-        <Field label="Chapter">
-          <input required maxLength={160} className={inputCls} value={form.chapterTitle} onChange={(e) => set("chapterTitle", e.target.value)} />
+        <Field label="Week">
+          <select className={inputCls} value={form.weekId} onChange={(e) => set("weekId", e.target.value)}>
+            <option value="">No week, open from the start</option>
+            {weeks.map((w) => (
+              <option key={w.id} value={w.id!}>
+                Week {w.weekNo}: {w.title}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="Lecture title">
           <input required maxLength={200} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
@@ -395,9 +629,13 @@ function LessonDialog({
                 <Field label="Instructions" className="sm:col-span-2">
                   <textarea rows={2} className={areaCls} value={form.inlineAssignmentInstructions} onChange={(e) => set("inlineAssignmentInstructions", e.target.value)} />
                 </Field>
-                <Field label="Due date (empty: in 7 days)">
-                  <input type="datetime-local" className={inputCls} value={form.inlineAssignmentDueDate} onChange={(e) => set("inlineAssignmentDueDate", e.target.value)} />
-                </Field>
+                {form.weekId ? (
+                  <p className="text-xs text-muted-foreground">Students hand it in during this week. When the week ends, it closes.</p>
+                ) : (
+                  <Field label="Due date (empty: in 7 days)">
+                    <input type="datetime-local" className={inputCls} value={form.inlineAssignmentDueDate} onChange={(e) => set("inlineAssignmentDueDate", e.target.value)} />
+                  </Field>
+                )}
                 <Field label="Marks">
                   <input type="number" min={1} max={1000} className={inputCls} value={form.inlineAssignmentMaxMarks} onChange={(e) => set("inlineAssignmentMaxMarks", e.target.value)} />
                 </Field>

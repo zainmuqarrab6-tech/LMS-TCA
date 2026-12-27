@@ -15,7 +15,7 @@ export function getRouter() {
     defaultOptions: {
       queries: {
         staleTime: 15 * 1000,
-        retry: (count, err) => count < 1 && !/^(UNAUTHORIZED|FORBIDDEN|PAYMENT_REQUIRED)$/.test(err.message),
+        retry: (count, err) => count < 1 && !/^(UNAUTHORIZED|FORBIDDEN|NOT_STARTED|PAYMENT_REQUIRED)$/.test(err.message),
       },
     },
   });

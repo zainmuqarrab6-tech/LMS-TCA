@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CheckCircle2, Play, Plus, Timer, Trash2, Users } from "lucide-react";
+import { WeekSelect } from "@/components/WeekSelect";
 import { Field, ListState, Modal, PageTitle, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
   allowQuizAgainFn,
@@ -350,6 +351,7 @@ const EMPTY = { questionText: "", optionA: "", optionB: "", optionC: "", optionD
 function QuizForm({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
   const [subjectId, setSubjectId] = useState("");
+  const [weekId, setWeekId] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [timeLimit, setTimeLimit] = useState("10");
@@ -368,7 +370,7 @@ function QuizForm({ onClose }: { onClose: () => void }) {
         const ok = await save(
           () =>
             createQuizFn({
-              data: { subjectId: Number(subjectId), title, description, timeLimitMinutes: Number(timeLimit), questions },
+              data: { subjectId: Number(subjectId), weekId: Number(weekId) || null, title, description, timeLimitMinutes: Number(timeLimit), questions },
             }),
           "Quiz published.",
           "The quiz could not be saved.",
@@ -380,7 +382,10 @@ function QuizForm({ onClose }: { onClose: () => void }) {
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Subject">
-          <select required className={inputCls} value={subjectId} onChange={(e) => setSubjectId(e.target.value)}>
+          <select required className={inputCls} value={subjectId} onChange={(e) => {
+              setSubjectId(e.target.value);
+              setWeekId("");
+            }}>
             <option value="">Choose a subject</option>
             {subjects.data?.map((s) => (
               <option key={s.id} value={s.id}>
@@ -389,6 +394,7 @@ function QuizForm({ onClose }: { onClose: () => void }) {
             ))}
           </select>
         </Field>
+        <WeekSelect subjectId={Number(subjectId)} value={weekId} onChange={setWeekId} />
         <Field label="Quiz title">
           <input required maxLength={200} className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} />
         </Field>

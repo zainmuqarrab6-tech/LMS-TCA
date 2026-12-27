@@ -9,7 +9,7 @@ export async function announcementScope(user: SessionUser): Promise<{ where: str
   const classes =
     user.role === "teacher"
       ? ((await taughtClassIds(user)) ?? [])
-      : (await studentClasses((await ownStudentIds(user)) ?? [])).mine;
+      : (await studentClasses((await ownStudentIds(user)) ?? [])).member;
   const parts = [`a.audience IN ('all', '${audience}')`];
   const params: number[] = [];
   if (classes.length > 0) {

@@ -46,6 +46,12 @@ export function date(value: unknown, label: string): string {
   return ok ? s : fail(`${label} is not a correct date.`);
 }
 
+/** "16:30" */
+export function time(value: unknown, label: string): string {
+  const s = String(value ?? "").slice(0, 5);
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : fail(`${label} is not a correct time.`);
+}
+
 /** "2026-12-30T18:00" from the browser to "2026-12-30 18:00:00" */
 export function dateTime(value: unknown, label: string): string {
   const match = /^(\d{4}-\d{2}-\d{2})[T ]([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(
@@ -60,10 +66,14 @@ export function email(value: unknown): string {
   return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(s) ? s : fail("The e-mail address is not correct.");
 }
 
+/** Passwords that were printed in the first version of this project: anybody could know them. */
+export const PUBLISHED_PASSWORDS = ["Academy123!", "Teacher123!", "Student123!", "Parent123!", "ChangeMe123!"];
+
 export function password(value: unknown): string {
   const s = String(value ?? "");
   if (s.length < 8) fail("The password must have at least 8 letters.");
   if (s.length > 200) fail("The password is too long.");
+  if (PUBLISHED_PASSWORDS.includes(s)) fail("Please choose another password.");
   return s;
 }
 

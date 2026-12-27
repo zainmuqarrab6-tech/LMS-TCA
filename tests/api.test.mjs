@@ -1,6 +1,7 @@
 // Runs the real server functions on a real MariaDB. Needs TEST_DB_PORT (user root, no password).
 // Only this computer and only the database "lms_test", which is emptied first.
 import assert from "node:assert/strict";
+import { createVerify, generateKeyPairSync } from "node:crypto";
 import { after, before, test } from "node:test";
 import path from "node:path";
 import mysql from "mysql2/promise";
@@ -51,6 +52,7 @@ async function as(who, name, data) {
 const refuse = (who, name, data, message) => assert.rejects(as(who, name, data), message, `${who} ${name}`);
 const FORBIDDEN = /^Error: FORBIDDEN$/;
 const LOCKED = /^Error: PAYMENT_REQUIRED$/;
+const EARLY = /^Error: NOT_STARTED$/;
 
 before(async () => {
   if (!port) return;
@@ -85,7 +87,7 @@ before(async () => {
   await user("p0", { role: "parent" });
   ids.bio = (await as("admin", "saveSubjectFn", { classId: ids.free, code: "bio", name: "Biology", teacherId: ids.t1 })).id;
   ids.acc = (await as("admin", "saveSubjectFn", { classId: ids.paid, code: "acc", name: "Accounting", teacherId: ids.t2 })).id;
-  ids.batch = (await as("admin", "createBatchFn", {
+  ids.batch = (await as("admin", "saveBatchFn", {
     title: "Batch 1", classId: ids.paid, feeAmount: 5000, startDate: "2026-12-01", paymentInstructions: "Bank",
   })).id;
 }, { timeout: 60_000 });
@@ -216,7 +218,7 @@ test("batch payment: one request, one decision, lectures open after approval", o
   await refuse("s1", "requestBatchEnrollmentFn", { ...pay, transactionId: "TX3" }, /closed/);
   await as("admin", "setBatchActiveFn", { batchId: ids.batch, isActive: true });
 
-  const free = (await as("admin", "createBatchFn", { title: "F", classId: ids.free, feeAmount: 0, startDate: "2026-12-01" })).id;
+  const free = (await as("admin", "saveBatchFn", { title: "F", classId: ids.free, feeAmount: 0, startDate: "2026-12-01" })).id;
   assert.equal((await as("s1", "requestBatchEnrollmentFn", { batchId: free })).status, "approved");
 });
 
@@ -359,4 +361,249 @@ test("questions stay inside the class", options, async () => {
   await as("s1", "replyDoubtThreadFn", { threadId: id, message: "still unclear" });
   assert.equal((await as("t1", "getDoubtThreadsFn"))[0].status, "open");
   assert.equal((await as("t1", "getDashboardSummaryFn")).stats.openDoubts, 1);
+});
+
+test("website application: own account, batch content locked until its start, then open", options, async () => {
+  const classId = (await as("admin", "saveClassFn", { name: "Design", stream: "Computer", sessionYear: "2026" })).id;
+  const subjectId = (await as("admin", "saveSubjectFn", { classId, code: "gd", name: "Graphics", teacherId: ids.t1 })).id;
+  await as("t1", "saveLessonFn", { subjectId, chapterTitle: "1", title: "Colours", videoUrl: "https://youtu.be/abcdefghij1", inlineAssignmentTitle: "Poster" });
+  const batch = (title, feeAmount, more) => as("admin", "saveBatchFn", {
+    title, classId, feeAmount, startDate: "2098-01-05", startTime: "16:00", endDate: "2098-04-04", paymentInstructions: "Bank", ...more,
+  });
+  const free = (await batch("Free", 0)).id;
+  const fee = (await batch("Fee", 3000)).id;
+  const over = (await batch("Over", 0, { startDate: "2020-01-01", endDate: "2020-02-01" })).id;
+  await refuse("admin", "saveBatchFn", { title: "x", classId, feeAmount: 0, startDate: "2098-01-05", startTime: "25:00" }, /Start time/);
+  await refuse("t1", "saveBatchFn", { id: free, title: "x", classId, feeAmount: 0, startDate: "2098-01-05" }, FORBIDDEN);
+
+  const open = await as(null, "getOpenBatchesFn");
+  assert.ok(open.some((b) => b.id === free && b.startsAt === "2098-01-05 16:00:00"));
+  assert.ok(!open.some((b) => b.id === over));
+  assert.ok(!JSON.stringify(open).includes("Bank"));
+
+  const form = (key, batchId, more) => ({ batchId, name: key, email: `${key}@web.pk`, phone: "0300 1234567", password: PASS, ...more });
+  await refuse("w0", "applyFn", form("w0", over), /does not take students/);
+  await refuse("w0", "applyFn", form("w0", free, { phone: "123" }), /not complete/);
+  await refuse("w0", "applyFn", form("w0", free, { website: "spam" }), /could not be sent/);
+  await refuse("w0", "applyFn", form("w0", free, { password: "Student123!" }), /another password/);
+  await refuse("w0", "applyFn", form("w0", free, { email: "boss@test.pk" }), /already has an account/);
+  assert.equal((await row("SELECT COUNT(*) AS n FROM users WHERE email LIKE '%web.pk'")).n, 0);
+  assert.equal(await as("w0", "getCurrentUserFn"), null);
+
+  assert.equal((await as("w1", "applyFn", form("w1", free))).mustPay, false);
+  assert.equal((await as("w2", "applyFn", form("w2", fee, { role: "admin" }))).mustPay, true);
+  assert.equal((await as("w2", "getCurrentUserFn")).role, "student");
+  const subject = async (who) => (await as(who, "getSubjectsFn")).find((s) => s.id === subjectId);
+  assert.deepEqual([(await subject("w1")).hasAccess, (await subject("w1")).opensAt], [false, "2098-01-05 16:00:00"]);
+  assert.deepEqual([(await subject("w2")).hasAccess, (await subject("w2")).opensAt], [false, null]);
+
+  // Before the start: names only
+  const waiting = await as("w1", "getOutlineFn", { subjectId });
+  assert.deepEqual([waiting[0].open, waiting[0].lessons[0].title, waiting[0].assignments[0].title], [false, "Colours", "Poster"]);
+  assert.ok(!JSON.stringify(waiting).includes("abcdefghij1"));
+  await refuse("s1", "getOutlineFn", { subjectId }, FORBIDDEN);
+  await refuse("w1", "getLessonsFn", { subjectId }, EARLY);
+  await refuse("w2", "getLessonsFn", { subjectId }, LOCKED);
+  await refuse("w1", "createDoubtThreadFn", { subjectId, title: "t", message: "m" }, EARLY);
+  assert.equal((await as("w1", "getAssignmentsFn")).length, 0);
+
+  // Weekly live classes of one batch: Mon and Wed, 5 to 14 January 2098 (the 5th is a Sunday)
+  const live = { subjectId, platform: "Zoom", meetingUrl: "https://zoom.us/j/secret", meetingId: "pass-9", durationMinutes: 60 };
+  const weekly = { ...live, title: "Weekly", batchId: free, scheduledAt: "2098-01-05T16:00", repeatDays: [1, 3], repeatUntil: "2098-01-14" };
+  assert.equal((await as("t1", "createLiveClassFn", weekly)).count, 4);
+  await refuse("t1", "createLiveClassFn", { ...weekly, repeatUntil: "2098-01-01" }, /before the first/);
+  await refuse("t1", "createLiveClassFn", { ...weekly, batchId: ids.batch }, /another class/);
+  const seen = await as("w1", "getLiveClassesFn");
+  assert.deepEqual(seen.map((l) => l.scheduledAt.slice(0, 10)), ["2098-01-05", "2098-01-06", "2098-01-08", "2098-01-13"]);
+  assert.ok(!/secret|pass-9/.test(JSON.stringify(seen)));
+  assert.ok(!JSON.stringify(await as("w1", "getDashboardSummaryFn")).includes("secret"));
+  assert.equal((await as("w2", "getLiveClassesFn")).length, 0);
+
+  // A class of an earlier batch is on now: not for a student who still waits
+  const now = (await row("SELECT DATE_FORMAT(NOW() + INTERVAL 5 MINUTE, '%Y-%m-%dT%H:%i') AS t")).t;
+  await as("t1", "createLiveClassFn", { ...live, title: "Now", scheduledAt: now });
+  assert.ok(!(await as("w1", "getLiveClassesFn")).some((l) => l.title === "Now"));
+
+  // The start moment passes
+  await db.query("UPDATE batches SET start_date = CURDATE(), start_time = CURTIME() WHERE id = ?", [free]);
+  assert.equal((await subject("w1")).hasAccess, true);
+  assert.equal((await as("w1", "getLessonsFn", { subjectId })).length, 1);
+  assert.equal((await as("w1", "getAssignmentsFn")).length, 1);
+  const [first] = await as("w1", "getLiveClassesFn");
+  assert.deepEqual([first.title, first.meetingUrl], ["Now", "https://zoom.us/j/secret"]);
+
+  // Paid at the office: approved by hand, still waits for its own batch
+  const request = (await as("admin", "getBatchEnrollmentsAdminFn")).find((r) => r.studentName === "w2");
+  assert.deepEqual([request.amountPaid, request.studentPhone], [0, "0300 1234567"]);
+  await as("admin", "reviewBatchEnrollmentFn", { enrollmentId: request.id, status: "approved" });
+  assert.deepEqual(await row("SELECT payment_method, amount_paid FROM batch_enrollments WHERE id = ?", [request.id]), { payment_method: "Cash at office", amount_paid: "3000.00" });
+  await refuse("w2", "getLessonsFn", { subjectId }, EARLY);
+  await as("admin", "saveBatchFn", { id: fee, title: "Fee", classId, feeAmount: 3000, startDate: "2026-01-01", startTime: "16:00", paymentInstructions: "Bank" });
+  assert.equal((await as("w2", "getLessonsFn", { subjectId })).length, 1);
+
+  // Applied online, payment sent afterwards
+  await as("w3", "applyFn", form("w3", fee));
+  const pay = { batchId: fee, paymentMethod: "JazzCash", transactionId: "WEB3" };
+  assert.equal((await as("w3", "requestBatchEnrollmentFn", pay)).status, "pending");
+  await refuse("w3", "requestBatchEnrollmentFn", { ...pay, transactionId: "WEB4" }, /already sent/);
+  await refuse("w3", "getLessonsFn", { subjectId }, LOCKED);
+
+  const all = await as("t1", "getLiveClassesFn");
+  const second = all.filter((l) => l.title === "Weekly")[1];
+  await refuse("t2", "deleteLiveClassFn", { id: second.id, andLater: true }, FORBIDDEN);
+  await as("t1", "deleteLiveClassFn", { id: second.id, andLater: true });
+  assert.equal((await as("t1", "getLiveClassesFn")).length, all.length - 3);
+});
+
+test("live classes inside the LMS: only for the class, only at its time", options, async () => {
+  const when = async (minutes) => (await row("SELECT DATE_FORMAT(NOW() + INTERVAL ? MINUTE, '%Y-%m-%dT%H:%i') AS t", [minutes])).t;
+  const create = async (title, platform, minutes, meetingUrl = "") => {
+    await as("t1", "createLiveClassFn", { subjectId: ids.bio, title, platform, meetingUrl, scheduledAt: await when(minutes), durationMinutes: 30 });
+    return (await as("t1", "getLiveClassesFn")).find((l) => l.title === title).id;
+  };
+  await assert.rejects(create("X", "LMS video room", 5), /not set up/);
+  await assert.rejects(create("X", "YouTube Live", 5, "https://zoom.us/j/1"), /YouTube/);
+  assert.deepEqual(await as("t1", "getLiveOptionsFn"), { room: false });
+
+  const yt = await create("Tube", "YouTube Live", 5, "https://www.youtube.com/live/abcdefghij1");
+  const later = await create("Later", "YouTube Live", 60, "https://youtu.be/abcdefghij1");
+  const over = await create("Gone", "YouTube Live", -60, "https://youtu.be/abcdefghij1");
+  const zoom = await create("Zoom one", "Zoom", 5, "https://zoom.us/j/1");
+  assert.ok(!JSON.stringify(await as("s1", "getLiveClassesFn")).includes("abcdefghij1"));
+  assert.ok(!JSON.stringify(await as("s1", "getDashboardSummaryFn")).includes("abcdefghij1"));
+  assert.equal((await as("s1", "joinLiveClassFn", { id: yt })).youtubeId, "abcdefghij1");
+  assert.equal((await as("p1", "joinLiveClassFn", { id: yt })).youtubeId, "abcdefghij1");
+  assert.equal((await as("t1", "joinLiveClassFn", { id: later })).youtubeId, "abcdefghij1");
+  await refuse("s1", "joinLiveClassFn", { id: later }, /15 minutes/);
+  await refuse("s1", "joinLiveClassFn", { id: over }, /over/);
+  await refuse("s1", "joinLiveClassFn", { id: zoom }, FORBIDDEN);
+  for (const who of ["s2", "t2", "p0"]) {
+    await refuse(who, "joinLiveClassFn", { id: yt }, FORBIDDEN);
+    await refuse(who, "getLiveMessagesFn", { id: yt }, FORBIDDEN);
+  }
+  await as("s1", "sendLiveMessageFn", { id: yt, message: "Why?" });
+  await as("t1", "sendLiveMessageFn", { id: yt, message: "Because." });
+  await refuse("p1", "sendLiveMessageFn", { id: yt, message: "x" }, FORBIDDEN);
+  await refuse("s2", "sendLiveMessageFn", { id: yt, message: "x" }, FORBIDDEN);
+  assert.deepEqual((await as("s1", "getLiveMessagesFn", { id: yt })).map((m) => [m.message, m.isTeacher, m.isMine]), [["Why?", false, true], ["Because.", true, false]]);
+
+  // The room, with the key written on one line as hosting panels do
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  for (const type of ["pkcs8", "pkcs1"]) {
+    process.env.LIVE_KEY_ID = "vpaas-magic-cookie-test/abc123";
+    process.env.LIVE_PRIVATE_KEY = privateKey.export({ type, format: "pem" }).replace(/\n/g, type === "pkcs8" ? "\\n" : " ");
+    assert.deepEqual(await as("t1", "getLiveOptionsFn"), { room: true });
+  }
+  const room = await create("Room", "LMS video room", 5);
+  const pass = async (who) => {
+    const { room: r } = await as(who, "joinLiveClassFn", { id: room });
+    const [head, body, sign] = r.jwt.split(".");
+    assert.ok(createVerify("RSA-SHA256").update(`${head}.${body}`).verify(publicKey, sign, "base64url"));
+    assert.ok(!Buffer.from(body, "base64url").toString().includes("@"));
+    return { ...r, head: JSON.parse(Buffer.from(head, "base64url")), body: JSON.parse(Buffer.from(body, "base64url")) };
+  };
+  const [teacher, student] = [await pass("t1"), await pass("s1")];
+  assert.equal(teacher.head.kid, "vpaas-magic-cookie-test/abc123");
+  assert.deepEqual([teacher.body.context.user.moderator, student.body.context.user.moderator], ["true", "false"]);
+  assert.deepEqual([student.body.room, student.body.sub, student.room], [teacher.room, "vpaas-magic-cookie-test", teacher.room]);
+  await refuse("s2", "joinLiveClassFn", { id: room }, FORBIDDEN);
+});
+
+test("weekly course: a week opens every 7 days, its assignment closes with the week", options, async () => {
+  const classId = (await as("admin", "saveClassFn", { name: "WordPress", stream: "Computer", sessionYear: "2026", withSubject: true, teacherId: ids.t1 })).id;
+  const subject = (await as("t1", "getSubjectsFn")).find((s) => s.classId === classId);
+  assert.deepEqual([subject.name, subject.code], ["WordPress", `WOR-${classId}`]);
+  const subjectId = subject.id;
+  const week = async (weekNo, more) => (await as("t1", "saveWeekFn", { subjectId, weekNo, title: `Module ${weekNo}`, topics: "Themes\nPlugins", ...more })).id;
+  const [w1, w2, w3] = [await week(1), await week(2), await week(3)];
+  await assert.rejects(week(2), /Week 2 already exists/);
+  await refuse("t2", "saveWeekFn", { subjectId, weekNo: 9, title: "x" }, FORBIDDEN);
+  await refuse("s1", "saveWeekFn", { subjectId, weekNo: 9, title: "x" }, FORBIDDEN);
+  await refuse("t1", "saveLessonFn", { subjectId: ids.bio, weekId: w1, title: "L", videoUrl: "https://youtu.be/abcdefghij1" }, /another subject/);
+
+  const lessonIds = [];
+  const videos = ["abcdefghij1", "abcdefghij2", "abcdefghij3"];
+  for (const [i, weekId] of [w1, w2, w3].entries()) {
+    lessonIds.push((await as("t1", "saveLessonFn", { subjectId, weekId, title: `L${i + 1}`, videoUrl: `https://youtu.be/${videos[i]}`, inlineAssignmentTitle: `Task ${i + 1}` })).id);
+  }
+  const q = { questionText: "Q", optionA: "a", optionB: "b", optionC: "c", optionD: "d", correctOption: "A" };
+  const quiz = (await as("t1", "createQuizFn", { subjectId, weekId: w3, title: "Quiz 3", timeLimitMinutes: 5, questions: [q] })).id;
+  const extra = (await as("t1", "createAssignmentFn", { subjectId, weekId: w2, title: "Extra", instructions: "Do", maxMarks: 10 })).id;
+  await refuse("t1", "createAssignmentFn", { subjectId, title: "No date", instructions: "Do", maxMarks: 10 }, /Due date/);
+  await refuse("t1", "deleteWeekFn", { id: w3, subjectId }, /still has/);
+
+  const batch = (await as("admin", "saveBatchFn", { title: "W", classId, feeAmount: 0, startDate: "2098-01-01", startTime: "16:00" })).id;
+  await as("k1", "applyFn", { batchId: batch, name: "k1", email: "k1@web.pk", phone: "03001234567", password: PASS });
+  const states = async () => (await as("k1", "getOutlineFn", { subjectId })).map((w) => w.open);
+  const before = await as("k1", "getOutlineFn", { subjectId });
+  assert.deepEqual(before.map((w) => [w.weekNo, w.open, w.opensAt]), [
+    [1, false, "2098-01-01 16:00:00"], [2, false, "2098-01-08 16:00:00"], [3, false, "2098-01-15 16:00:00"],
+  ]);
+  assert.ok(!JSON.stringify(before).includes("abcdefghij"));
+
+  // The batch started 8 days ago: week 1 is over, week 2 runs, week 3 is closed
+  const ago = (days, more = "") => db.query(`UPDATE batches SET start_date = DATE(NOW() - INTERVAL ? DAY ${more}), start_time = TIME(NOW() - INTERVAL ? DAY ${more}) WHERE id = ?`, [days, days, batch]);
+  await ago(8);
+  assert.deepEqual(await states(), [true, true, false]);
+  const lessons = await as("k1", "getLessonsFn", { subjectId });
+  assert.deepEqual(lessons.map((l) => [l.title, l.chapterTitle, l.assignment.closed]), [["L1", "Module 1", true], ["L2", "Module 2", false]]);
+  assert.ok(!JSON.stringify(lessons).includes("abcdefghij3"));
+  await as("k1", "toggleLessonCompleteFn", { lessonId: lessonIds[1], completed: true });
+  await refuse("k1", "toggleLessonCompleteFn", { lessonId: lessonIds[2], completed: true }, /not open yet/);
+
+  const work = await as("k1", "getAssignmentsFn");
+  assert.deepEqual(work.map((a) => [a.title, a.weekNo, a.closed]), [["Extra", 2, false], ["Task 2", 2, false], ["Task 1", 1, true]]);
+  assert.equal((await as("k1", "getDashboardSummaryFn")).stats.pendingAssignments, 2);
+  await refuse("k1", "submitAssignmentFn", { assignmentId: work[2].id, answerText: "late" }, /week is over/);
+  await as("k1", "submitAssignmentFn", { assignmentId: extra, answerText: "in time" });
+  const third = (await as("t1", "getAssignmentsFn")).find((a) => a.title === "Task 3");
+  assert.deepEqual([third.weekNo, third.dueDate], [3, null]);
+  await refuse("k1", "submitAssignmentFn", { assignmentId: third.id, answerText: "early" }, /not open yet/);
+  assert.equal((await as("k1", "getQuizzesFn")).length, 0);
+  await refuse("k1", "startQuizFn", { quizId: quiz }, /not open yet/);
+
+  // Exactly at the border of week 3: one minute before, and at the moment itself
+  await ago(14, "+ INTERVAL 1 MINUTE");
+  assert.deepEqual(await states(), [true, true, false]);
+  await as("k1", "submitAssignmentFn", { assignmentId: extra, answerText: "changed in the last minute" });
+  await ago(14);
+  assert.deepEqual(await states(), [true, true, true]);
+  await refuse("k1", "submitAssignmentFn", { assignmentId: extra, answerText: "too late" }, /week is over/);
+  assert.equal((await as("k1", "startQuizFn", { quizId: quiz })).timeOver, false);
+
+  // Another batch of the same course has its own weeks
+  const next = (await as("admin", "saveBatchFn", { title: "W2", classId, feeAmount: 0, startDate: "2098-01-01", startTime: "16:00" })).id;
+  await as("k2", "applyFn", { batchId: next, name: "k2", email: "k2@web.pk", phone: "03001234567", password: PASS });
+  assert.deepEqual((await as("k2", "getOutlineFn", { subjectId })).map((w) => w.open), [false, false, false]);
+
+  // Moving a lecture out of its week gives its task a date
+  await as("t1", "saveLessonFn", { id: lessonIds[2], subjectId, title: "L3", videoUrl: "https://youtu.be/abcdefghij3" });
+  const moved = (await as("t1", "getAssignmentsFn")).find((a) => a.title === "Task 3");
+  assert.equal(moved.weekNo, null);
+  assert.match(moved.dueDate, /23:59:00$/);
+});
+
+test("the office adds students, with or without the fee", options, async () => {
+  const batchId = (await as("admin", "saveBatchFn", { title: "Office", classId: ids.paid, feeAmount: 2500, startDate: "2026-01-01", paymentInstructions: "Bank" })).id;
+  const data = (key, more) => ({ name: key, email: `${key}@office.pk`, password: PASS, batchId, ...more });
+  for (const who of ["t1", "s1", "p1"]) await refuse(who, "addStudentFn", data("x"), FORBIDDEN);
+  await refuse("admin", "addStudentFn", data("x", { password: "short" }), /at least 8/);
+  await refuse("admin", "addStudentFn", data("x", { email: "s1@test.pk" }), /already uses/);
+  await refuse("admin", "addStudentFn", data("x", { batchId: 9999 }), /not found/);
+  assert.equal((await row("SELECT COUNT(*) AS n FROM users WHERE email LIKE '%office.pk'")).n, 0);
+
+  const paid = await as("admin", "addStudentFn", data("o1", { feeReceived: true }));
+  const waiting = await as("admin", "addStudentFn", data("o2"));
+  const alone = await as("admin", "addStudentFn", data("o3", { batchId: null }));
+  assert.deepEqual([paid.waits, waiting.waits, alone.waits], [false, true, false]);
+  const saved = (id) => row("SELECT status, payment_method, amount_paid FROM batch_enrollments WHERE student_id = ?", [id]);
+  assert.deepEqual(await saved(paid.id), { status: "approved", payment_method: "Cash at office", amount_paid: "2500.00" });
+  assert.deepEqual(await saved(waiting.id), { status: "pending", payment_method: "Not paid yet", amount_paid: "0.00" });
+  for (const key of ["o1", "o2"]) await as(key, "loginFn", { email: `${key}@office.pk`, password: PASS });
+  assert.ok((await as("o1", "getLessonsFn", { subjectId: ids.acc })).length > 0);
+  await refuse("o2", "getLessonsFn", { subjectId: ids.acc }, LOCKED);
+  await refuse("admin", "addStudentFn", { studentId: paid.id, batchId, feeReceived: true }, /already applied/);
+  await refuse("admin", "addStudentFn", { studentId: ids.t1, batchId }, /not found/);
+  await as("admin", "addStudentFn", { studentId: alone.id, batchId, feeReceived: true });
+  assert.equal((await saved(alone.id)).status, "approved");
 });

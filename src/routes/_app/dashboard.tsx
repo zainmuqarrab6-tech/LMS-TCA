@@ -4,13 +4,13 @@ import {
   BookOpen,
   CalendarCheck,
   ClipboardList,
-  ExternalLink,
   Megaphone,
   MessageSquare,
   Receipt,
   Users,
   Video,
 } from "lucide-react";
+import { JoinLive } from "@/components/JoinLive";
 import { ListState } from "@/components/ui";
 import { getDashboardSummaryFn } from "@/lib/auth-fns";
 import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
@@ -25,6 +25,7 @@ function DashboardPage() {
   const summary = useQuery({
     queryKey: ["dashboard-summary"],
     queryFn: () => getDashboardSummaryFn(),
+    refetchInterval: 60_000,
   });
 
   const { data } = summary;
@@ -161,14 +162,7 @@ function DashboardPage() {
                       {formatDateTimePK(lc.scheduledAt)} ({lc.durationMinutes} min)
                     </p>
                   </div>
-                  <a
-                    href={lc.meetingUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-academy-navy hover:bg-academy-navy-light text-white min-h-11 px-3 text-xs font-semibold transition"
-                  >
-                    Join <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  {lc.meetingUrl && <JoinLive id={lc.id} platform={lc.platform} url={lc.meetingUrl} />}
                 </div>
               ))}
             </div>

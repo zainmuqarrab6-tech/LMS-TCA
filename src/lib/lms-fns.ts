@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import * as input from "./input";
 import type {
+  CourseWeek,
   AcademicStream,
   AssignmentItem,
   AssignmentSubmission,
@@ -14,18 +15,29 @@ import type {
   SubjectItem,
 } from "./types";
 import { dbExec, dbQuery, marks, transaction } from "./server/db";
-import { ownStudentIds, requireOwnSubject, studentClasses, subjectScope, taughtClassIds } from "./server/access";
+import { type ClassAccess, lockedError, ownStudentIds, requireOwnSubject, studentClasses, subjectScope, taughtClassIds, weekTimes } from "./server/access";
 import { requireRole, requireUser } from "./server/auth";
 import { addDaysPK, parseVideoSource, toNotesPreviewUrl, todayPK } from "./utils";
 
-const LOCKED = "Enroll in an active batch and complete payment verification to unlock lectures.";
-
 /** May this student open things of this subject now? */
-async function requireOpenSubject(studentId: number, subjectId: number): Promise<void> {
+async function requireOpenSubject(studentId: number, subjectId: number, weekId: number | null) {
   const [subject] = await dbQuery<{ class_id: number }>("SELECT class_id FROM subjects WHERE id = ?", [subjectId]);
   const access = await studentClasses([studentId]);
   if (!subject || !access.mine.includes(subject.class_id)) throw new Error("FORBIDDEN");
-  if (!access.open.includes(subject.class_id)) throw new Error("PAYMENT_REQUIRED");
+  if (!access.open.includes(subject.class_id)) throw lockedError(access, subject.class_id);
+  const [week] = weekId ? await dbQuery<{ week_no: number }>("SELECT week_no FROM course_weeks WHERE id = ?", [weekId]) : [];
+  const times = weekTimes(access, subject.class_id, week?.week_no ?? null);
+  if (!times.open) throw new Error("This week is not open yet.");
+  return times;
+}
+
+/** The week, if it belongs to this subject; null if none was chosen. */
+async function weekOfSubject(weekId: number | null | undefined, subjectId: number): Promise<number | null> {
+  if (!weekId) return null;
+  const id = input.id(weekId, "the week");
+  const [week] = await dbQuery("SELECT id FROM course_weeks WHERE id = ? AND subject_id = ?", [id, subjectId]);
+  if (!week) throw new Error("This week belongs to another subject.");
+  return id;
 }
 
 // -------- Classes & Subjects (Courses) --------
@@ -77,11 +89,14 @@ export const saveClassFn = createServerFn({ method: "POST" })
       sessionYear?: string;
       startDate?: string | null;
       endDate?: string | null;
+      /** With a new course: make its subject at once, so that lectures can be added. */
+      withSubject?: boolean;
+      teacherId?: number | null;
     }) => data,
   )
   .handler(async ({ data }) => {
     await requireRole(["admin"]);
-    const name = input.text(data.name, "the class name", 120);
+    const name = input.text(data.name, "the course name", 120);
     const stream = input.text(data.stream, "the course type", 40);
     const start = data.startDate ? input.date(data.startDate, "Start date") : null;
     const end = start ? input.date(data.endDate, "End date") : null;
@@ -98,14 +113,30 @@ export const saveClassFn = createServerFn({ method: "POST" })
         );
         return { ok: true, id };
       }
-      const res = await dbExec(
-        "INSERT INTO classes (name, stream, session_year, start_date, end_date) VALUES (?, ?, ?, ?, ?)",
-        values,
-      );
-      return { ok: true, id: res.insertId };
+      const teacherId = data.teacherId ? input.id(data.teacherId, "the teacher") : null;
+      if (teacherId) {
+        const [teacher] = await dbQuery("SELECT id FROM users WHERE id = ? AND role = 'teacher'", [teacherId]);
+        if (!teacher) throw new Error("This teacher was not found.");
+      }
+      return await transaction(async (tx) => {
+        const res = await dbExec(
+          "INSERT INTO classes (name, stream, session_year, start_date, end_date) VALUES (?, ?, ?, ?, ?)",
+          values,
+          tx,
+        );
+        if (data.withSubject) {
+          const code = `${name.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "CRS"}-${res.insertId}`;
+          await dbExec(
+            "INSERT INTO subjects (class_id, code, name, teacher_id) VALUES (?, ?, ?, ?)",
+            [res.insertId, code, name, teacherId],
+            tx,
+          );
+        }
+        return { ok: true, id: res.insertId };
+      });
     } catch (err) {
       if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
-        throw new Error("A class with this name and session already exists.");
+        throw new Error("A course with this name and session already exists.");
       }
       throw err;
     }
@@ -171,7 +202,7 @@ export const getSubjectsFn = createServerFn({ method: "GET" }).handler(async ():
       lessonCount: Number(r.lesson_count),
       completedCount: completed.get(r.id) ?? 0,
       hasAccess,
-      accessReason: hasAccess ? null : LOCKED,
+      opensAt: access?.opensAt.get(r.class_id) ?? null,
     };
   });
 });
@@ -253,20 +284,23 @@ export const getLessonsFn = createServerFn({ method: "GET" })
     const user = await requireUser();
     const subjectId = input.id(data.subjectId, "the subject");
     const isStaff = user.role === "admin" || user.role === "teacher";
+    let access: Awaited<ReturnType<typeof studentClasses>> | null = null;
+    let classId = 0;
     if (isStaff) {
       await requireOwnSubject(user, subjectId);
     } else {
-      const scope = await subjectScope(user);
-      const [open] = await dbQuery(`SELECT s.id FROM subjects s WHERE s.id = ? AND ${scope.where}`, [
-        subjectId,
-        ...scope.params,
-      ]);
-      if (!open) throw new Error("PAYMENT_REQUIRED");
+      access = await studentClasses((await ownStudentIds(user)) ?? []);
+      const [subject] = await dbQuery<{ class_id: number }>("SELECT class_id FROM subjects WHERE id = ?", [subjectId]);
+      if (!subject) throw new Error("This subject was not found.");
+      classId = subject.class_id;
+      if (!access.open.includes(classId)) throw lockedError(access, classId);
     }
 
-    const rows = await dbQuery<{
+    const all = await dbQuery<{
       id: number;
       subject_id: number;
+      week_id: number | null;
+      week_no: number | null;
       chapter_title: string;
       title: string;
       description: string | null;
@@ -276,12 +310,16 @@ export const getLessonsFn = createServerFn({ method: "GET" })
       sort_order: number;
       created_at: string;
     }>(
-      `SELECT id, subject_id, chapter_title, title, description, video_url, notes_url,
-              duration_minutes, sort_order, created_at
-       FROM lessons WHERE subject_id = ?
-       ORDER BY sort_order ASC, id ASC`,
+      `SELECT l.id, l.subject_id, l.week_id, w.week_no, COALESCE(w.title, l.chapter_title) AS chapter_title,
+              l.title, l.description, l.video_url, l.notes_url, l.duration_minutes, l.sort_order, l.created_at
+       FROM lessons l LEFT JOIN course_weeks w ON w.id = l.week_id
+       WHERE l.subject_id = ?
+       ORDER BY w.week_no ASC, l.sort_order ASC, l.id ASC`,
       [subjectId],
     );
+    // Lectures of coming weeks are not sent at all
+    const rows = access ? all.filter((l) => weekTimes(access, classId, l.week_no).open) : all;
+    const weekNos = new Map(all.map((l) => [l.id, l.week_no]));
 
     const progress = new Map<number, number>();
     if (user.role === "student") {
@@ -298,7 +336,7 @@ export const getLessonsFn = createServerFn({ method: "GET" })
       lesson_id: number;
       title: string;
       instructions: string;
-      due_date: string;
+      due_date: string | null;
       max_marks: number;
     }>(
       `SELECT id, lesson_id, title, instructions, due_date, max_marks FROM assignments
@@ -321,7 +359,7 @@ export const getLessonsFn = createServerFn({ method: "GET" })
         id: t.id,
         title: t.title,
         instructions: t.instructions,
-        dueDate: t.due_date,
+        ...workTimes(access, classId, weekNos.get(t.lesson_id) ?? null, t.due_date),
         maxMarks: Number(t.max_marks),
         mySubmission: mine.get(t.id) ?? null,
       });
@@ -332,6 +370,7 @@ export const getLessonsFn = createServerFn({ method: "GET" })
       return {
         id: r.id,
         subjectId: r.subject_id,
+        weekId: r.week_id,
         chapterTitle: r.chapter_title,
         title: r.title,
         description: r.description,
@@ -350,13 +389,149 @@ export const getLessonsFn = createServerFn({ method: "GET" })
     });
   });
 
+/**
+ * The outline of a course for everyone who may see it, also before it opens:
+ * weeks, topics and names, but no links and no questions.
+ */
+export const getOutlineFn = createServerFn({ method: "GET" })
+  .validator((data: { subjectId: number }) => data)
+  .handler(async ({ data }): Promise<CourseWeek[]> => {
+    const user = await requireUser();
+    const subjectId = input.id(data.subjectId, "the subject");
+    const isStaff = user.role === "admin" || user.role === "teacher";
+    if (isStaff) await requireOwnSubject(user, subjectId);
+    const access = isStaff ? null : await studentClasses((await ownStudentIds(user)) ?? []);
+    const [subject] = await dbQuery<{ class_id: number }>("SELECT class_id FROM subjects WHERE id = ?", [subjectId]);
+    if (!subject || (access && !access.mine.includes(subject.class_id))) throw new Error("FORBIDDEN");
+    const me = user.role === "student" ? user.id : 0;
+    interface Row {
+      id: number;
+      week_id: number | null;
+      title: string;
+      done: number;
+    }
+    const [weeks, lessons, assignments, quizzes] = await Promise.all([
+      dbQuery<{ id: number; week_no: number; title: string; topics: string | null }>(
+        "SELECT id, week_no, title, topics FROM course_weeks WHERE subject_id = ? ORDER BY week_no",
+        [subjectId],
+      ),
+      dbQuery<Row & { duration_minutes: number }>(
+        `SELECT l.id, l.week_id, l.title, l.duration_minutes,
+                EXISTS (SELECT 1 FROM lesson_progress p WHERE p.lesson_id = l.id AND p.student_id = ?) AS done
+         FROM lessons l WHERE l.subject_id = ? ORDER BY l.sort_order, l.id`,
+        [me, subjectId],
+      ),
+      dbQuery<Row & { due_date: string | null }>(
+        `SELECT a.id, a.week_id, a.title, a.due_date,
+                EXISTS (SELECT 1 FROM assignment_submissions x WHERE x.assignment_id = a.id AND x.student_id = ?) AS done
+         FROM assignments a WHERE a.subject_id = ? ORDER BY a.id`,
+        [me, subjectId],
+      ),
+      dbQuery<Row>(
+        `SELECT q.id, q.week_id, q.title,
+                EXISTS (SELECT 1 FROM quiz_attempts x WHERE x.quiz_id = q.id AND x.student_id = ?) AS done
+         FROM quizzes q WHERE q.subject_id = ? AND q.is_published = 1 ORDER BY q.id`,
+        [me, subjectId],
+      ),
+    ]);
+    const known = new Set(weeks.map((w) => w.id));
+    const outline = [{ id: null, week_no: null, title: "For the whole course", topics: null }, ...weeks].map((w): CourseWeek => {
+      const own = <T extends Row>(rows: T[]) =>
+        rows.filter((r) => (w.id === null ? !r.week_id || !known.has(r.week_id) : r.week_id === w.id));
+      const times = access
+        ? weekTimes(access, subject.class_id, w.week_no)
+        : { open: true, opensAt: null, endsAt: null, over: false };
+      return {
+        id: w.id,
+        weekNo: w.week_no,
+        title: w.title,
+        topics: w.topics,
+        open: times.open,
+        opensAt: times.opensAt,
+        endsAt: times.endsAt,
+        lessons: own(lessons).map((l) => ({
+          id: l.id,
+          title: l.title,
+          durationMinutes: Number(l.duration_minutes),
+          completed: Boolean(Number(l.done)),
+        })),
+        assignments: own(assignments).map((a) => ({
+          id: a.id,
+          title: a.title,
+          done: Boolean(Number(a.done)),
+          closed: times.over,
+        })),
+        quizzes: own(quizzes).map((q) => ({ id: q.id, title: q.title, done: Boolean(Number(q.done)) })),
+      };
+    });
+    return outline.filter((w) => w.id !== null || w.lessons.length + w.assignments.length + w.quizzes.length > 0);
+  });
+
+/** Until when work can be handed in: the end of its week in the batch of the student, or its own date. */
+function workTimes(access: ClassAccess | null, classId: number, weekNo: number | null, dueDate: string | null) {
+  if (!weekNo) return { dueDate, closed: false };
+  if (!access) return { dueDate: null, closed: false };
+  const { endsAt, over } = weekTimes(access, classId, weekNo);
+  return { dueDate: endsAt, closed: over };
+}
+
+/** One week of the outline: "Week 2, Layers and masks", and its topics, one on each line. */
+export const saveWeekFn = createServerFn({ method: "POST" })
+  .validator((data: { id?: number | null; subjectId: number; weekNo: number; title: string; topics?: string }) => data)
+  .handler(async ({ data }) => {
+    const user = await requireRole(["admin", "teacher"]);
+    const subjectId = input.id(data.subjectId, "the subject");
+    await requireOwnSubject(user, subjectId);
+    const weekNo = input.whole(data.weekNo, "The week", 1, 104);
+    const values = [
+      weekNo,
+      input.text(data.title, "the module title", 160),
+      input.optionalText(data.topics, "The topics", 5000),
+    ];
+    try {
+      if (data.id) {
+        const id = (await weekOfSubject(data.id, subjectId))!;
+        await dbExec("UPDATE course_weeks SET week_no = ?, title = ?, topics = ? WHERE id = ?", [...values, id]);
+        return { ok: true, id };
+      }
+      const res = await dbExec("INSERT INTO course_weeks (week_no, title, topics, subject_id) VALUES (?, ?, ?, ?)", [
+        ...values,
+        subjectId,
+      ]);
+      return { ok: true, id: res.insertId };
+    } catch (err) {
+      if ((err as { code?: string }).code === "ER_DUP_ENTRY") throw new Error(`Week ${weekNo} already exists.`);
+      throw err;
+    }
+  });
+
+export const deleteWeekFn = createServerFn({ method: "POST" })
+  .validator((data: { id: number; subjectId: number }) => data)
+  .handler(async ({ data }) => {
+    const user = await requireRole(["admin", "teacher"]);
+    const subjectId = input.id(data.subjectId, "the subject");
+    await requireOwnSubject(user, subjectId);
+    const id = (await weekOfSubject(input.id(data.id, "the week"), subjectId))!;
+    const res = await dbExec(
+      `DELETE FROM course_weeks WHERE id = ?
+         AND NOT EXISTS (SELECT 1 FROM lessons WHERE week_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM assignments WHERE week_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM quizzes WHERE week_id = ?)`,
+      [id, id, id, id],
+    );
+    if (res.affectedRows === 0) throw new Error("This week still has lectures, assignments or quizzes.");
+    return { ok: true };
+  });
+
 export const saveLessonFn = createServerFn({ method: "POST" })
   .validator(
     (data: {
       /** Left out for a new lecture. */
       id?: number | null;
       subjectId: number;
-      chapterTitle: string;
+      weekId?: number | null;
+      /** Only used without a week. */
+      chapterTitle?: string;
       title: string;
       description?: string;
       videoUrl?: string;
@@ -372,7 +547,8 @@ export const saveLessonFn = createServerFn({ method: "POST" })
     const user = await requireRole(["admin", "teacher"]);
     const subjectId = input.id(data.subjectId, "the subject");
     await requireOwnSubject(user, subjectId);
-    const chapter = input.text(data.chapterTitle, "the chapter", 160);
+    const weekId = await weekOfSubject(data.weekId, subjectId);
+    const chapter = input.optionalText(data.chapterTitle, "The chapter", 160) || "General";
     const title = input.text(data.title, "the lecture title", 200);
     const description = input.optionalText(data.description, "The summary", 5000);
     const videoUrl = input.webLink(data.videoUrl, "The video link");
@@ -382,12 +558,23 @@ export const saveLessonFn = createServerFn({ method: "POST" })
     const notesUrl = input.webLink(data.notesUrl, "The notes link");
     const minutes = input.whole(data.durationMinutes || 0, "Duration", 0, 1000);
     if (data.id) {
-      await dbExec(
-        `UPDATE lessons SET chapter_title = ?, title = ?, description = ?, video_url = ?, notes_url = ?,
-                duration_minutes = ? WHERE id = ? AND subject_id = ?`,
-        [chapter, title, description, videoUrl, notesUrl, minutes, input.id(data.id, "the lecture"), subjectId],
-      );
-      return { ok: true, id: data.id };
+      const id = input.id(data.id, "the lecture");
+      await transaction(async (tx) => {
+        await dbExec(
+          `UPDATE lessons SET week_id = ?, title = ?, description = ?, video_url = ?, notes_url = ?,
+                  duration_minutes = ? WHERE id = ? AND subject_id = ?`,
+          [weekId, title, description, videoUrl, notesUrl, minutes, id, subjectId],
+          tx,
+        );
+        // The task of a lecture moves with it. Out of a week it needs a date of its own.
+        await dbExec(
+          `UPDATE assignments SET week_id = ?, due_date = IF(? IS NULL, COALESCE(due_date, ?), due_date)
+           WHERE lesson_id = ? AND subject_id = ?`,
+          [weekId, weekId, `${addDaysPK(todayPK(), 7)} 23:59:00`, id, subjectId],
+          tx,
+        );
+      });
+      return { ok: true, id };
     }
     const taskTitle = input.optionalText(data.inlineAssignmentTitle, "The assignment title", 200);
     const task = taskTitle && {
@@ -395,7 +582,9 @@ export const saveLessonFn = createServerFn({ method: "POST" })
       instructions:
         input.optionalText(data.inlineAssignmentInstructions, "The instructions", 10_000) ||
         "Complete the task explained in this lecture and upload your work below.",
-      dueDate: data.inlineAssignmentDueDate
+      dueDate: weekId
+        ? null
+        : data.inlineAssignmentDueDate
         ? input.dateTime(data.inlineAssignmentDueDate, "Due date")
         : `${addDaysPK(todayPK(), 7)} 23:59:00`,
       maxMarks: input.whole(data.inlineAssignmentMaxMarks || 20, "Marks", 1, 1000),
@@ -403,16 +592,16 @@ export const saveLessonFn = createServerFn({ method: "POST" })
 
     return transaction(async (tx) => {
       const res = await dbExec(
-        `INSERT INTO lessons (subject_id, chapter_title, title, description, video_url, notes_url, duration_minutes, sort_order, created_by)
-         SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1, ? FROM lessons WHERE subject_id = ?`,
-        [subjectId, chapter, title, description, videoUrl, notesUrl, minutes, user.id, subjectId],
+        `INSERT INTO lessons (subject_id, week_id, chapter_title, title, description, video_url, notes_url, duration_minutes, sort_order, created_by)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1, ? FROM lessons WHERE subject_id = ?`,
+        [subjectId, weekId, chapter, title, description, videoUrl, notesUrl, minutes, user.id, subjectId],
         tx,
       );
       if (task) {
         await dbExec(
-          `INSERT INTO assignments (subject_id, lesson_id, teacher_id, title, instructions, due_date, max_marks)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [subjectId, res.insertId, user.id, task.title, task.instructions, task.dueDate, task.maxMarks],
+          `INSERT INTO assignments (subject_id, week_id, lesson_id, teacher_id, title, instructions, due_date, max_marks)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [subjectId, weekId, res.insertId, user.id, task.title, task.instructions, task.dueDate, task.maxMarks],
           tx,
         );
       }
@@ -441,9 +630,9 @@ export const toggleLessonCompleteFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const user = await requireRole(["student"]);
     const lessonId = input.id(data.lessonId, "the lecture");
-    const [lesson] = await dbQuery<{ subject_id: number }>("SELECT subject_id FROM lessons WHERE id = ?", [lessonId]);
+    const [lesson] = await dbQuery<{ subject_id: number; week_id: number | null }>("SELECT subject_id, week_id FROM lessons WHERE id = ?", [lessonId]);
     if (!lesson) throw new Error("This lecture was not found.");
-    await requireOpenSubject(user.id, lesson.subject_id);
+    await requireOpenSubject(user.id, lesson.subject_id, lesson.week_id);
     if (data.completed) {
       await dbExec(
         `INSERT INTO lesson_progress (lesson_id, student_id, watch_percent) VALUES (?, ?, 100)
@@ -470,7 +659,7 @@ function byItem(rows: { item_id: number; student_name: string; result: string }[
 export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async (): Promise<AssignmentItem[]> => {
   const user = await requireUser();
   const scope = await subjectScope(user, "a.teacher_id");
-  const rows = await dbQuery<{
+  const all = await dbQuery<{
     id: number;
     subject_id: number;
     lesson_id: number | null;
@@ -483,26 +672,31 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
     title: string;
     instructions: string;
     attachment_url: string | null;
-    due_date: string;
+    due_date: string | null;
+    week_no: number | null;
     max_marks: number;
     submission_count: number;
   }>(
     `SELECT a.id, a.subject_id, a.lesson_id, l.title AS lesson_title,
             s.name AS subject_name, s.class_id, c.name AS class_name,
             a.teacher_id, u.name AS teacher_name, a.title, a.instructions, a.attachment_url,
-            a.due_date, a.max_marks,
+            a.due_date, w.week_no, a.max_marks,
             (SELECT COUNT(*) FROM assignment_submissions sub WHERE sub.assignment_id = a.id) AS submission_count
      FROM assignments a
      JOIN subjects s ON s.id = a.subject_id
      LEFT JOIN lessons l ON l.id = a.lesson_id
+     LEFT JOIN course_weeks w ON w.id = a.week_id
      JOIN classes c ON c.id = s.class_id
      JOIN users u ON u.id = a.teacher_id
      WHERE ${scope.where}
-     ORDER BY a.due_date DESC, a.id DESC`,
+     ORDER BY COALESCE(w.week_no, 0) DESC, a.due_date DESC, a.id DESC`,
     scope.params,
   );
 
-  const studentIds = (await ownStudentIds(user)) ?? [];
+  const ownIds = await ownStudentIds(user);
+  const access = ownIds ? await studentClasses(ownIds) : null;
+  const rows = access ? all.filter((a) => weekTimes(access, a.class_id, a.week_no).open) : all;
+  const studentIds = ownIds ?? [];
   const mine = new Map<number, AssignmentSubmission>();
   let children = new Map<number, ChildResult[]>();
   if (studentIds.length > 0) {
@@ -537,7 +731,8 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
     title: r.title,
     instructions: r.instructions,
     attachmentUrl: r.attachment_url,
-    dueDate: r.due_date,
+    weekNo: r.week_no,
+    ...workTimes(access, r.class_id, r.week_no, r.due_date),
     maxMarks: Number(r.max_marks),
     submissionCount: Number(r.submission_count),
     mySubmission: mine.get(r.id) ?? null,
@@ -552,7 +747,9 @@ export const createAssignmentFn = createServerFn({ method: "POST" })
       title: string;
       instructions: string;
       attachmentUrl?: string;
-      dueDate: string;
+      /** The week in which it is handed in; without one, a due date is needed. */
+      weekId?: number | null;
+      dueDate?: string;
       maxMarks: number;
     }) => data,
   )
@@ -560,16 +757,18 @@ export const createAssignmentFn = createServerFn({ method: "POST" })
     const user = await requireRole(["admin", "teacher"]);
     const subjectId = input.id(data.subjectId, "the subject");
     await requireOwnSubject(user, subjectId);
+    const weekId = await weekOfSubject(data.weekId, subjectId);
     const res = await dbExec(
-      `INSERT INTO assignments (subject_id, teacher_id, title, instructions, attachment_url, due_date, max_marks)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO assignments (subject_id, week_id, teacher_id, title, instructions, attachment_url, due_date, max_marks)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         subjectId,
+        weekId,
         user.id,
         input.text(data.title, "the assignment title", 200),
         input.text(data.instructions, "the instructions", 10_000),
         input.webLink(data.attachmentUrl, "The worksheet link"),
-        input.dateTime(data.dueDate, "Due date"),
+        weekId ? null : input.dateTime(data.dueDate, "Due date"),
         input.whole(data.maxMarks, "Marks", 1, 1000),
       ],
     );
@@ -620,11 +819,13 @@ export const submitAssignmentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const user = await requireRole(["student"]);
     const assignmentId = input.id(data.assignmentId, "the assignment");
-    const [assignment] = await dbQuery<{ subject_id: number }>("SELECT subject_id FROM assignments WHERE id = ?", [
-      assignmentId,
-    ]);
+    const [assignment] = await dbQuery<{ subject_id: number; week_id: number | null }>(
+      "SELECT subject_id, week_id FROM assignments WHERE id = ?",
+      [assignmentId],
+    );
     if (!assignment) throw new Error("This assignment was not found.");
-    await requireOpenSubject(user.id, assignment.subject_id);
+    const week = await requireOpenSubject(user.id, assignment.subject_id, assignment.week_id);
+    if (week.over) throw new Error("This week is over, so its assignment is closed.");
 
     const link = input.webLink(data.submissionUrl, "The link");
     const answer = input.optionalText(data.answerText, "The answer", 20_000);
@@ -727,9 +928,10 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
   const user = await requireUser();
   const isStaff = user.role === "admin" || user.role === "teacher";
   const scope = await subjectScope(user, "q.teacher_id");
-  const rows = await dbQuery<{
+  const all = await dbQuery<{
     id: number;
     subject_id: number;
+    week_no: number | null;
     subject_name: string;
     class_id: number;
     class_name: string;
@@ -742,7 +944,7 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
     total_marks: string;
     attempt_count: number;
   }>(
-    `SELECT q.id, q.subject_id, s.name AS subject_name, s.class_id, c.name AS class_name,
+    `SELECT q.id, q.subject_id, w.week_no, s.name AS subject_name, s.class_id, c.name AS class_name,
             u.name AS teacher_name, q.title, q.description, q.time_limit_minutes, q.is_published,
             (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS question_count,
             (SELECT COALESCE(SUM(qq.marks), 0) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS total_marks,
@@ -751,12 +953,16 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
      JOIN subjects s ON s.id = q.subject_id
      JOIN classes c ON c.id = s.class_id
      JOIN users u ON u.id = q.teacher_id
+     LEFT JOIN course_weeks w ON w.id = q.week_id
      WHERE ${scope.where} ${isStaff ? "" : "AND q.is_published = 1"}
      ORDER BY q.created_at DESC, q.id DESC`,
     scope.params,
   );
 
-  const studentIds = (await ownStudentIds(user)) ?? [];
+  const ownIds = await ownStudentIds(user);
+  const access = ownIds ? await studentClasses(ownIds) : null;
+  const rows = access ? all.filter((q) => weekTimes(access, q.class_id, q.week_no).open) : all;
+  const studentIds = ownIds ?? [];
   const attempts =
     studentIds.length === 0
       ? []
@@ -794,6 +1000,7 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
       className: r.class_name,
       teacherName: r.teacher_name,
       title: r.title,
+      weekNo: r.week_no,
       description: r.description,
       timeLimitMinutes: Number(r.time_limit_minutes),
       totalMarks: Number(r.total_marks),
@@ -817,6 +1024,7 @@ export const createQuizFn = createServerFn({ method: "POST" })
   .validator(
     (data: {
       subjectId: number;
+      weekId?: number | null;
       title: string;
       description?: string;
       timeLimitMinutes: number;
@@ -837,6 +1045,7 @@ export const createQuizFn = createServerFn({ method: "POST" })
     await requireOwnSubject(user, subjectId);
     const title = input.text(data.title, "the quiz title", 200);
     const description = input.optionalText(data.description, "The description", 5000);
+    const weekId = await weekOfSubject(data.weekId, subjectId);
     const minutes = input.whole(data.timeLimitMinutes, "Time limit", 1, 300);
     if (!Array.isArray(data.questions) || data.questions.length === 0) throw new Error("Add at least one question.");
     if (data.questions.length > 200) throw new Error("A quiz can have at most 200 questions.");
@@ -852,8 +1061,8 @@ export const createQuizFn = createServerFn({ method: "POST" })
 
     return transaction(async (tx) => {
       const quiz = await dbExec(
-        "INSERT INTO quizzes (subject_id, teacher_id, title, description, time_limit_minutes, is_published) VALUES (?, ?, ?, ?, ?, 1)",
-        [subjectId, user.id, title, description, minutes],
+        "INSERT INTO quizzes (subject_id, week_id, teacher_id, title, description, time_limit_minutes, is_published) VALUES (?, ?, ?, ?, ?, ?, 1)",
+        [subjectId, weekId, user.id, title, description, minutes],
         tx,
       );
       for (const q of questions) {
@@ -943,12 +1152,12 @@ export const allowQuizAgainFn = createServerFn({ method: "POST" })
   });
 
 async function openQuiz(studentId: number, quizId: number) {
-  const [quiz] = await dbQuery<{ subject_id: number; time_limit_minutes: number }>(
-    "SELECT subject_id, time_limit_minutes FROM quizzes WHERE id = ? AND is_published = 1",
+  const [quiz] = await dbQuery<{ subject_id: number; week_id: number | null; time_limit_minutes: number }>(
+    "SELECT subject_id, week_id, time_limit_minutes FROM quizzes WHERE id = ? AND is_published = 1",
     [quizId],
   );
   if (!quiz) throw new Error("This quiz was not found.");
-  await requireOpenSubject(studentId, quiz.subject_id);
+  await requireOpenSubject(studentId, quiz.subject_id, quiz.week_id);
   const [done] = await dbQuery("SELECT id FROM quiz_attempts WHERE quiz_id = ? AND student_id = ?", [
     quizId,
     studentId,

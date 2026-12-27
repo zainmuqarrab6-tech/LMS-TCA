@@ -1,23 +1,27 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Plus, Upload } from "lucide-react";
+import { CheckCircle2, Clock, Pencil, Plus, Upload } from "lucide-react";
 import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
-  createBatchFn,
   getBatchEnrollmentsAdminFn,
   getBatchesFn,
   getPaymentProofFn,
   requestBatchEnrollmentFn,
   reviewBatchEnrollmentFn,
+  saveBatchFn,
   setBatchActiveFn,
 } from "@/lib/batch-fns";
 import { getClassesFn } from "@/lib/lms-fns";
 import { formatCurrencyPKR, formatDatePK, formatDateTimePK, readFile, saveFile, todayPK } from "@/lib/utils";
+import { NOT_PAID } from "@/lib/types";
 import type { BatchEnrollmentAdminRow, BatchItem } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/batches")({
+  // ?pay=5 opens the payment form of batch 5: straight after applying
+  validateSearch: (search: Record<string, unknown>): { pay?: number } =>
+    Number(search.pay) > 0 ? { pay: Number(search.pay) } : {},
   component: BatchesPage,
 });
 
@@ -25,10 +29,19 @@ function BatchesPage() {
   const { user } = Route.useRouteContext();
   const queryClient = useQueryClient();
   const isAdmin = user.role === "admin";
-  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<BatchItem | "new" | null>(null);
   const [paying, setPaying] = useState<BatchItem | null>(null);
   const [busy, setBusy] = useState(false);
   const batches = useQuery({ queryKey: ["batches"], queryFn: () => getBatchesFn() });
+
+  const { pay } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  useEffect(() => {
+    const batch = pay ? batches.data?.find((b) => b.id === pay) : null;
+    if (!batch) return;
+    if (user.role === "student" && needsPayment(batch)) setPaying(batch);
+    void navigate({ search: {}, replace: true });
+  }, [pay, batches.data, user.role, navigate]);
 
   async function joinFree(batch: BatchItem) {
     setBusy(true);
@@ -40,13 +53,19 @@ function BatchesPage() {
   return (
     <div className="space-y-6">
       <PageTitle title="Batches & Payments" note="Lectures of a paid batch open after the office has checked the payment.">
-        {isAdmin && !creating && (
-          <button type="button" className={primaryBtn} onClick={() => setCreating(true)}>
+        {isAdmin && !editing && (
+          <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
             <Plus className="size-4" /> New batch
           </button>
         )}
       </PageTitle>
-      {creating && <BatchForm onClose={() => setCreating(false)} />}
+      {editing && (
+        <BatchForm
+          key={editing === "new" ? "new" : editing.id}
+          batch={editing === "new" ? null : editing}
+          onClose={() => setEditing(null)}
+        />
+      )}
       {isAdmin && <Requests />}
 
       {!batches.data?.length ? (
@@ -72,11 +91,23 @@ function BatchesPage() {
                   <p className="text-xs text-muted-foreground">{b.className}</p>
                   {b.description && <p className="break-words text-xs text-slate-600">{b.description}</p>}
                   <p className="text-xs text-slate-600">
-                    From {formatDatePK(b.startDate)}
-                    {b.endDate ? ` to ${formatDatePK(b.endDate)}` : ""}, {b.enrolledCount ?? 0} students
+                    {b.hasStarted ? "Started" : "Starts"} {startText(b)}
+                    {b.endDate ? `, until ${formatDatePK(b.endDate)}` : ""}
                   </p>
+                  {isAdmin && <p className="text-xs text-slate-600">{b.enrolledCount ?? 0} students</p>}
                 </div>
                 {isAdmin && (
+                  <div className="grid gap-2">
+                    <button
+                      type="button"
+                      className={plainBtn}
+                      onClick={() => {
+                        setEditing(b);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                    >
+                      <Pencil className="size-4" /> Edit
+                    </button>
                   <button
                     type="button"
                     className={plainBtn}
@@ -91,13 +122,14 @@ function BatchesPage() {
                   >
                     {b.isActive ? "Close for new students" : "Open again"}
                   </button>
+                  </div>
                 )}
                 {user.role === "student" &&
                   (mine?.status === "approved" ? (
                     <p className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-sm font-semibold text-emerald-700">
-                      <CheckCircle2 className="size-4" /> Joined
+                      <CheckCircle2 className="size-4 shrink-0" /> {b.hasStarted ? "Joined" : `Joined, opens ${startText(b)}`}
                     </p>
-                  ) : mine?.status === "pending" ? (
+                  ) : mine?.status === "pending" && !needsPayment(b) ? (
                     <p className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 text-sm font-semibold text-amber-800">
                       <Clock className="size-4" /> Payment is being checked
                     </p>
@@ -114,7 +146,7 @@ function BatchesPage() {
                         className={`${primaryBtn} w-full`}
                         onClick={() => (b.feeAmount > 0 ? setPaying(b) : void joinFree(b))}
                       >
-                        {b.feeAmount === 0 ? "Join free" : mine ? "Send payment again" : "Join and pay"}
+                        {b.feeAmount === 0 ? "Join free" : !mine ? "Join and pay" : mine.status === "pending" ? "Send fee payment" : "Send payment again"}
                       </button>
                     </div>
                   ))}
@@ -127,6 +159,13 @@ function BatchesPage() {
     </div>
   );
 }
+
+/** Midnight means that no time was set: the batch opens with the day. */
+const startText = (b: BatchItem) => (b.startTime === "00:00" ? formatDatePK(b.startDate) : formatDateTimePK(b.startsAt));
+
+/** Applied, but the office has no payment to check yet; or never applied. */
+const needsPayment = (b: BatchItem) =>
+  b.feeAmount > 0 && (!b.myEnrollment || (b.myEnrollment.status === "pending" && b.myEnrollment.paymentMethod === NOT_PAID));
 
 function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => void }) {
   const queryClient = useQueryClient();
@@ -152,7 +191,9 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
                   proofFileData: proof ? await readFile(proof) : null,
                 },
               }),
-            "Sent. The lectures open when the office has checked your payment.",
+            batch.hasStarted
+              ? "Sent. The lectures open when the office has checked your payment."
+              : `Sent. After the office has checked it, the lectures open on ${startText(batch)}.`,
             "Your payment details could not be sent.",
           );
           await queryClient.invalidateQueries({ queryKey: ["batches"] });
@@ -168,6 +209,7 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
             {batch.paymentInstructions}
           </p>
         )}
+        <p className="text-xs text-muted-foreground">Paying at the office? Then close this window, the office opens your batch.</p>
         <Field label="How did you pay?">
           <select className={inputCls} value={method} onChange={(e) => setMethod(e.target.value)}>
             <option value="JazzCash">JazzCash</option>
@@ -202,7 +244,7 @@ function Requests() {
   return (
     <div className="lms-card">
       <div className="flex items-center justify-between gap-2 border-b border-border p-4">
-        <h2 className="font-display text-lg font-bold text-academy-navy">Payments to check</h2>
+        <h2 className="font-display text-lg font-bold text-academy-navy">Applications and payments</h2>
         {pending > 0 && (
           <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">{pending} waiting</span>
         )}
@@ -218,7 +260,12 @@ function Requests() {
                   {r.studentName} {r.rollNo ? `(${r.rollNo})` : ""}
                 </p>
                 <p className="break-words text-xs text-muted-foreground">
-                  {r.batchTitle}, {formatCurrencyPKR(r.amountPaid)}
+                  {r.batchTitle}
+                  {r.paymentMethod === NOT_PAID ? "" : `, ${formatCurrencyPKR(r.amountPaid)}`}
+                </p>
+                <p className="break-words text-xs text-slate-600">
+                  {r.studentPhone ? `${r.studentPhone}, ` : ""}
+                  {r.studentEmail}
                 </p>
                 <p className="break-all text-xs text-slate-600">
                   {r.paymentMethod}
@@ -270,7 +317,7 @@ function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; 
     setBusy(true);
     const ok = await save(
       () => reviewBatchEnrollmentFn({ data: { enrollmentId: request.id, status, adminNote: note } }),
-      status === "approved" ? "Approved. The lectures are open now." : "Rejected. The student can send it again.",
+      status === "approved" ? "Approved. The lectures open when the batch starts." : "Rejected. The student can send it again.",
       "The decision could not be saved.",
     );
     await queryClient.invalidateQueries();
@@ -280,10 +327,16 @@ function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; 
   return (
     <Modal title={`Payment of ${request.studentName}`} onClose={onClose}>
       <div className="space-y-4">
+        {request.paymentMethod === NOT_PAID ? (
+          <p className="break-words text-sm">
+            {request.batchTitle}: no payment was sent online. Approve only if the office has received the fee.
+          </p>
+        ) : (
         <p className="break-words text-sm">
           {request.batchTitle}: {formatCurrencyPKR(request.amountPaid)} by {request.paymentMethod}, transaction ID{" "}
           <strong className="break-all">{request.transactionId || "not given"}</strong>. Check that this money has arrived.
         </p>
+        )}
         <Field label="Note for the student (say why, if you reject)">
           <input maxLength={255} className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
@@ -300,16 +353,17 @@ function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; 
   );
 }
 
-function BatchForm({ onClose }: { onClose: () => void }) {
+function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState({
-    title: "",
-    classId: "",
-    feeAmount: "",
-    startDate: todayPK(),
-    endDate: "",
-    description: "",
-    paymentInstructions: "",
+    title: batch?.title ?? "",
+    classId: batch ? String(batch.classId) : "",
+    feeAmount: batch ? String(batch.feeAmount) : "",
+    startDate: batch?.startDate ?? todayPK(),
+    startTime: batch?.startTime ?? "16:00",
+    endDate: batch?.endDate ?? "",
+    description: batch?.description ?? "",
+    paymentInstructions: batch?.paymentInstructions ?? "",
   });
   const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
   const [busy, setBusy] = useState(false);
@@ -321,8 +375,8 @@ function BatchForm({ onClose }: { onClose: () => void }) {
         e.preventDefault();
         setBusy(true);
         const ok = await save(
-          () => createBatchFn({ data: { ...form, classId: Number(form.classId), feeAmount: Number(form.feeAmount) } }),
-          "Batch published.",
+          () => saveBatchFn({ data: { ...form, id: batch?.id, classId: Number(form.classId), feeAmount: Number(form.feeAmount) } }),
+          batch ? "Batch saved." : "Batch published.",
           "The batch could not be saved.",
         );
         await queryClient.invalidateQueries({ queryKey: ["batches"] });
@@ -333,8 +387,8 @@ function BatchForm({ onClose }: { onClose: () => void }) {
       <Field label="Batch title">
         <input required maxLength={160} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
       </Field>
-      <Field label="Class">
-        <select required className={inputCls} value={form.classId} onChange={(e) => {
+      <Field label="Course">
+        <select required disabled={!!batch} className={inputCls} value={form.classId} onChange={(e) => {
             // A course with exact dates gives them to its batch
             const course = classes.data?.find((c) => String(c.id) === e.target.value);
             setForm((f) => ({
@@ -343,7 +397,7 @@ function BatchForm({ onClose }: { onClose: () => void }) {
               ...(course?.startDate && { startDate: course.startDate, endDate: course.endDate ?? "" }),
             }));
           }}>
-          <option value="">Choose a class</option>
+          <option value="">Choose a course</option>
           {classes.data?.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
@@ -363,6 +417,9 @@ function BatchForm({ onClose }: { onClose: () => void }) {
         end={form.endDate}
         onChange={(startDate, endDate) => setForm((f) => ({ ...f, startDate, endDate }))}
       />
+      <Field label="Start time">
+        <input required type="time" className={inputCls} value={form.startTime} onChange={(e) => set("startTime", e.target.value)} />
+      </Field>
       <Field label="Where should students send the fee?" className="sm:col-span-2">
         <textarea
           rows={2}
@@ -374,14 +431,15 @@ function BatchForm({ onClose }: { onClose: () => void }) {
         />
       </Field>
       <p className="text-xs text-muted-foreground sm:col-span-2">
-        A batch with a fee locks the lectures of its class until the payment is approved.
+        Week 1 opens by itself at the start date and time, then one more week every 7 days. If there is a fee, the course
+        also stays locked until you approve the payment.
       </p>
       <div className="flex justify-end gap-2 sm:col-span-2">
         <button type="button" className={plainBtn} onClick={onClose}>
           Cancel
         </button>
         <button type="submit" disabled={busy} className={primaryBtn}>
-          {busy ? "Saving…" : "Publish"}
+          {busy ? "Saving…" : batch ? "Save" : "Publish"}
         </button>
       </div>
     </form>

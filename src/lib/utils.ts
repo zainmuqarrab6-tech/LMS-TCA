@@ -83,7 +83,7 @@ export function toNotesPreviewUrl(rawUrl: string | null | undefined): string | n
 const PK = "Asia/Karachi";
 
 /** Dates are stored as Pakistan time without a zone: "2026-12-30" or "2026-12-30 18:00:00". */
-function parsePK(value: string): Date {
+export function parsePK(value: string): Date {
   const [day, time = "00:00:00"] = value.trim().split(/[ T]/);
   return new Date(`${day}T${time.slice(0, 8)}+05:00`);
 }
@@ -123,11 +123,22 @@ export function sessionEnd(start: string, months: number): string {
   return new Date(Date.UTC(year, month - 1 + months, day - 1)).toISOString().slice(0, 10);
 }
 
+/**
+ * How long to wait before asking the server again whether something has opened.
+ * The server decides; a wrong clock on the phone only costs a few minutes.
+ */
+export function refreshAt(times: (string | null | undefined)[]): number | false {
+  const waits = times.filter(Boolean).map((t) => parsePK(t!).getTime() - Date.now() + 1500);
+  if (waits.length === 0) return false;
+  return Math.min(Math.max(Math.min(...waits), 15_000), 5 * 60_000);
+}
+
 /** What to tell the person when a request failed. Codes in capitals are for the program. */
 export function errorText(err: unknown, fallback: string): string {
   const message = err instanceof Error ? err.message : "";
   if (message === "UNAUTHORIZED") return "Please sign in again.";
   if (message === "FORBIDDEN") return "You are not allowed to do this.";
+  if (message === "NOT_STARTED") return "This opens when your batch starts.";
   if (message === "PAYMENT_REQUIRED") return "This opens after your batch payment is approved.";
   if (!message || message === "SERVER_ERROR" || message.length > 160 || /fetch|network|JSON|HTTP/i.test(message)) {
     return fallback;
@@ -172,4 +183,9 @@ export function initials(name: string | null | undefined): string {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
+}
+
+/** "Graphic Design", or "Photoshop, Graphic Design" when a course has more than one subject. */
+export function courseName(subject: string, course: string): string {
+  return subject === course ? course : `${subject}, ${course}`;
 }

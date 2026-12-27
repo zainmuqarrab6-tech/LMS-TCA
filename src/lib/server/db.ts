@@ -40,6 +40,11 @@ function getPool(): mysql.Pool {
 const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["classes", "start_date", "DATE NULL"],
   ["classes", "end_date", "DATE NULL"],
+  ["batches", "start_time", "TIME NOT NULL DEFAULT '00:00:00'"],
+  ["lessons", "week_id", "INT NULL"],
+  ["assignments", "week_id", "INT NULL"],
+  ["quizzes", "week_id", "INT NULL"],
+  ["live_classes", "batch_id", "INT NULL"],
   ["assignments", "lesson_id", "INT NULL"],
   ["assignment_submissions", "submission_file_name", "VARCHAR(255) NULL"],
   ["assignment_submissions", "submission_file_mime", "VARCHAR(120) NULL"],
@@ -71,6 +76,16 @@ async function prepareDatabase(): Promise<void> {
     const [stream] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM classes LIKE 'stream'");
     if (String(stream[0]?.["Type"]).startsWith("enum")) {
       await connection.query("ALTER TABLE classes MODIFY stream VARCHAR(40) NOT NULL DEFAULT 'Science'");
+    }
+
+    // Work of a week has no fixed date: it closes when that week of the batch ends
+    const [due] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM assignments LIKE 'due_date'");
+    if (due[0]?.["Null"] === "NO") await connection.query("ALTER TABLE assignments MODIFY due_date DATETIME NULL");
+
+    // The first version knew only links to other apps
+    const [platform] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM live_classes LIKE 'platform'");
+    if (String(platform[0]?.["Type"]).startsWith("enum")) {
+      await connection.query("ALTER TABLE live_classes MODIFY platform VARCHAR(40) NOT NULL DEFAULT 'Zoom'");
     }
 
     const email = (process.env["ADMIN_EMAIL"] || "").trim().toLowerCase();

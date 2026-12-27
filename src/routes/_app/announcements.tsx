@@ -17,7 +17,7 @@ const AUDIENCE: Record<AnnouncementItem["audience"], string> = {
   students: "Students",
   parents: "Parents",
   teachers: "Teachers",
-  class: "One class",
+  class: "One course",
 };
 
 function AnnouncementsPage() {
@@ -119,9 +119,9 @@ function PostForm() {
           </select>
         </Field>
         {audience === "class" && (
-          <Field label="Class">
+          <Field label="Course">
             <select required className={inputCls} value={classId} onChange={(e) => setClassId(e.target.value)}>
-              <option value="">Choose a class</option>
+              <option value="">Choose a course</option>
               {classes.data?.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}

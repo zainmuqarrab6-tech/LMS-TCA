@@ -2,9 +2,9 @@ import { useState } from "react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus } from "lucide-react";
+import { AccountDialog, ROLES } from "@/components/AccountDialog";
 import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
-import { saveUserFn } from "@/lib/auth-fns";
 import { getClassesFn, getSubjectsFn, saveClassFn, saveSubjectFn } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
 import { formatDatePK, sessionEnd, todayPK } from "@/lib/utils";
@@ -17,19 +17,17 @@ export const Route = createFileRoute("/_app/admin")({
   component: AdminPage,
 });
 
-const ROLES: Record<UserRole, string> = { student: "Student", teacher: "Teacher", parent: "Parent", admin: "Admin" };
-
 function AdminPage() {
   const [tab, setTab] = useState<"users" | "subjects" | "classes">("users");
   return (
     <div className="space-y-6">
-      <PageTitle title="Admin Setup" note="Accounts, classes and subjects." />
+      <PageTitle title="Admin Setup" note="Accounts and courses." />
       <div className="grid grid-cols-3 gap-2 sm:w-96">
         {(
           [
             ["users", "Accounts"],
             ["subjects", "Subjects"],
-            ["classes", "Classes"],
+            ["classes", "Courses"],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -103,124 +101,13 @@ function Users() {
         </ul>
       )}
       {editing && (
-        <UserDialog
+        <AccountDialog
           user={editing === "new" ? null : editing}
           students={(users.data ?? []).filter((u) => u.role === "student")}
           onClose={() => setEditing(null)}
         />
       )}
     </div>
-  );
-}
-
-function UserDialog({ user, students, onClose }: { user: DirectoryUser | null; students: DirectoryUser[]; onClose: () => void }) {
-  const queryClient = useQueryClient();
-  const [form, setForm] = useState({
-    name: user?.name ?? "",
-    email: user?.email ?? "",
-    password: "",
-    role: user?.role ?? ("student" as UserRole),
-    phone: user?.phone ?? "",
-    rollNo: user?.rollNo ?? "",
-    classId: user?.classId ? String(user.classId) : "",
-    isActive: user?.isActive ?? true,
-    childIds: user?.childIds ?? [],
-  });
-  const set = (change: Partial<typeof form>) => setForm((f) => ({ ...f, ...change }));
-  const [busy, setBusy] = useState(false);
-  const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
-  return (
-    <Modal title={user ? `Edit ${user.name}` : "New account"} onClose={onClose}>
-      <form
-        className="grid gap-4 sm:grid-cols-2"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          setBusy(true);
-          const ok = await save(
-            () => saveUserFn({ data: { ...form, id: user?.id, classId: Number(form.classId) || null } }),
-            "Account saved.",
-            "The account could not be saved.",
-          );
-          setBusy(false);
-          if (!ok) return;
-          await queryClient.invalidateQueries();
-          onClose();
-        }}
-      >
-        {!user && (
-          <Field label="Role">
-            <select className={inputCls} value={form.role} onChange={(e) => set({ role: e.target.value as UserRole })}>
-              {Object.entries(ROLES).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Field>
-        )}
-        <Field label="Name">
-          <input required maxLength={120} className={inputCls} value={form.name} onChange={(e) => set({ name: e.target.value })} />
-        </Field>
-        <Field label="E-mail (used to sign in)">
-          <input required type="email" maxLength={160} autoComplete="off" className={inputCls} value={form.email} onChange={(e) => set({ email: e.target.value })} />
-        </Field>
-        <Field label={user ? "New password (empty keeps the old one)" : "Password (at least 8 letters)"}>
-          <input required={!user} minLength={8} maxLength={200} autoComplete="new-password" className={inputCls} value={form.password} onChange={(e) => set({ password: e.target.value })} />
-        </Field>
-        <Field label="Phone (optional)">
-          <input type="tel" maxLength={40} className={inputCls} value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
-        </Field>
-        {form.role === "student" && (
-          <>
-            <Field label="Roll number">
-              <input maxLength={40} className={inputCls} value={form.rollNo} onChange={(e) => set({ rollNo: e.target.value })} />
-            </Field>
-            <Field label="Class">
-              <select className={inputCls} value={form.classId} onChange={(e) => set({ classId: e.target.value })}>
-                <option value="">No class yet</option>
-                {classes.data?.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </>
-        )}
-        {form.role === "parent" && (
-          <fieldset className="min-w-0 sm:col-span-2">
-            <legend className="text-xs font-semibold text-muted-foreground">Children of this parent</legend>
-            <div className="mt-1 max-h-52 overflow-y-auto rounded-xl border border-input">
-              {students.length === 0 && <p className="p-3 text-sm text-muted-foreground">Add the students first.</p>}
-              {students.map((s) => (
-                <label key={s.id} className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-1 text-sm hover:bg-slate-50">
-                  <input
-                    type="checkbox"
-                    className="size-5 shrink-0"
-                    checked={form.childIds.includes(s.id)}
-                    onChange={(e) =>
-                      set({ childIds: e.target.checked ? [...form.childIds, s.id] : form.childIds.filter((x) => x !== s.id) })
-                    }
-                  />
-                  <span className="min-w-0 break-words">
-                    {s.name} {s.rollNo ? `(${s.rollNo})` : ""}
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-        )}
-        {user && (
-          <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm sm:col-span-2">
-            <input type="checkbox" className="size-5" checked={form.isActive} onChange={(e) => set({ isActive: e.target.checked })} />
-            This person may sign in
-          </label>
-        )}
-        <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>
-          {busy ? "Saving…" : "Save account"}
-        </button>
-      </form>
-    </Modal>
   );
 }
 
@@ -293,9 +180,9 @@ function SubjectDialog({ subject, onClose }: { subject: SubjectItem | null; onCl
           onClose();
         }}
       >
-        <Field label="Class">
+        <Field label="Course">
           <select required disabled={Boolean(subject)} className={inputCls} value={form.classId} onChange={(e) => set("classId", e.target.value)}>
-            <option value="">Choose a class</option>
+            <option value="">Choose a course</option>
             {classes.data?.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -336,11 +223,11 @@ function Classes() {
     <div className="lms-card">
       <div className="border-b border-border p-4">
         <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
-          <Plus className="size-4" /> New class or course
+          <Plus className="size-4" /> New course
         </button>
       </div>
       {!classes.data?.length ? (
-        <ListState query={classes} empty="No classes yet." />
+        <ListState query={classes} empty="No courses yet." />
       ) : (
         <ul className="divide-y divide-border">
           {classes.data.map((c) => (
@@ -376,25 +263,36 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
   const queryClient = useQueryClient();
   const [form, setForm] = useState({
     name: group?.name ?? "",
-    stream: group?.stream ?? "",
+    stream: group?.stream ?? COURSE_TYPES[0]!,
     sessionYear: group && !group.startDate ? group.sessionYear : "2026-2027",
     startDate: group?.startDate ?? todayPK(),
     endDate: group?.endDate ?? sessionEnd(todayPK(), 3),
   });
   const set = (change: Partial<typeof form>) => setForm((f) => ({ ...f, ...change }));
-  const [byDates, setByDates] = useState(Boolean(group?.startDate));
+  const [byDates, setByDates] = useState(group ? Boolean(group.startDate) : true);
+  const [teacherId, setTeacherId] = useState("");
+  const users = useQuery({ queryKey: ["directory-users"], queryFn: () => getDirectoryUsersFn() });
   const [busy, setBusy] = useState(false);
   return (
-    <Modal title={group ? `Edit ${group.name}` : "New class or course"} onClose={onClose}>
+    <Modal title={group ? `Edit ${group.name}` : "New course"} onClose={onClose}>
       <form
         className="grid gap-4 sm:grid-cols-2"
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
           const ok = await save(
-            () => saveClassFn({ data: { ...form, id: group?.id, startDate: byDates ? form.startDate : null } }),
-            "Class saved.",
-            "The class could not be saved.",
+            () =>
+              saveClassFn({
+                data: {
+                  ...form,
+                  id: group?.id,
+                  startDate: byDates ? form.startDate : null,
+                  withSubject: !group,
+                  teacherId: Number(teacherId) || null,
+                },
+              }),
+            "Course saved.",
+            "The course could not be saved.",
           );
           setBusy(false);
           if (!ok) return;
@@ -402,7 +300,7 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
           onClose();
         }}
       >
-        <Field label="Class or course name">
+        <Field label="Course name">
           <input required maxLength={120} className={inputCls} value={form.name} onChange={(e) => set({ name: e.target.value })} />
         </Field>
         <Field label="Course type (choose or write)">
@@ -413,10 +311,24 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
             ))}
           </datalist>
         </Field>
+        {!group && (
+          <Field label="Teacher" className="sm:col-span-2">
+            <select className={inputCls} value={teacherId} onChange={(e) => setTeacherId(e.target.value)}>
+              <option value="">No teacher yet</option>
+              {users.data
+                ?.filter((u) => u.role === "teacher" && u.isActive)
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+        )}
         <Field label="Session" className="sm:col-span-2">
           <select className={inputCls} value={byDates ? "dates" : "year"} onChange={(e) => setByDates(e.target.value === "dates")}>
-            <option value="year">Full academic year</option>
-            <option value="dates">Short course (3 months or other)</option>
+            <option value="year">A whole year</option>
+            <option value="dates">Exact dates (3 months or other)</option>
           </select>
         </Field>
         {byDates ? (
@@ -432,7 +344,7 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
           </Field>
         )}
         <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>
-          {busy ? "Saving…" : "Save class"}
+          {busy ? "Saving…" : "Save course"}
         </button>
       </form>
     </Modal>

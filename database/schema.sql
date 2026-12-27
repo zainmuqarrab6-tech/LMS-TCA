@@ -57,9 +57,20 @@ CREATE TABLE IF NOT EXISTS subjects (
   INDEX idx_subjects_teacher (teacher_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS course_weeks (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  subject_id INT NOT NULL,
+  week_no INT NOT NULL,
+  title VARCHAR(160) NOT NULL,
+  topics TEXT NULL,
+  UNIQUE KEY uq_subject_week (subject_id, week_no),
+  CONSTRAINT fk_cw_subject FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS lessons (
   id INT AUTO_INCREMENT PRIMARY KEY,
   subject_id INT NOT NULL,
+  week_id INT NULL,
   chapter_title VARCHAR(160) NOT NULL,
   title VARCHAR(200) NOT NULL,
   description TEXT NULL,
@@ -88,12 +99,13 @@ CREATE TABLE IF NOT EXISTS lesson_progress (
 CREATE TABLE IF NOT EXISTS assignments (
   id INT AUTO_INCREMENT PRIMARY KEY,
   subject_id INT NOT NULL,
+  week_id INT NULL,
   lesson_id INT NULL,
   teacher_id INT NOT NULL,
   title VARCHAR(200) NOT NULL,
   instructions TEXT NOT NULL,
   attachment_url VARCHAR(500) NULL,
-  due_date DATETIME NOT NULL,
+  due_date DATETIME NULL,
   max_marks INT NOT NULL DEFAULT 10,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_assignments_subject FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
@@ -129,6 +141,7 @@ CREATE TABLE IF NOT EXISTS batches (
   class_id INT NOT NULL,
   fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
   start_date DATE NOT NULL,
+  start_time TIME NOT NULL DEFAULT '00:00:00',
   end_date DATE NULL,
   description TEXT NULL,
   payment_instructions TEXT NULL,
@@ -162,6 +175,7 @@ CREATE TABLE IF NOT EXISTS batch_enrollments (
 CREATE TABLE IF NOT EXISTS quizzes (
   id INT AUTO_INCREMENT PRIMARY KEY,
   subject_id INT NOT NULL,
+  week_id INT NULL,
   teacher_id INT NOT NULL,
   title VARCHAR(200) NOT NULL,
   description TEXT NULL,
@@ -259,9 +273,10 @@ CREATE TABLE IF NOT EXISTS fee_vouchers (
 CREATE TABLE IF NOT EXISTS live_classes (
   id INT AUTO_INCREMENT PRIMARY KEY,
   subject_id INT NOT NULL,
+  batch_id INT NULL,
   teacher_id INT NOT NULL,
   title VARCHAR(200) NOT NULL,
-  platform ENUM('Zoom', 'Google Meet', 'Other') NOT NULL DEFAULT 'Zoom',
+  platform VARCHAR(40) NOT NULL DEFAULT 'Zoom',
   meeting_url VARCHAR(500) NOT NULL,
   meeting_id VARCHAR(120) NULL,
   scheduled_at DATETIME NOT NULL,
@@ -304,6 +319,16 @@ CREATE TABLE IF NOT EXISTS doubt_messages (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_dm_thread FOREIGN KEY (thread_id) REFERENCES doubt_threads(id) ON DELETE CASCADE,
   CONSTRAINT fk_dm_sender FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS live_messages (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  live_class_id INT NOT NULL,
+  user_id INT NOT NULL,
+  message VARCHAR(500) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_lm_class FOREIGN KEY (live_class_id) REFERENCES live_classes(id) ON DELETE CASCADE,
+  CONSTRAINT fk_lm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
