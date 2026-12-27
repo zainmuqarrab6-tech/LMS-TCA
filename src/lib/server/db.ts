@@ -65,6 +65,12 @@ async function prepareDatabase(): Promise<void> {
       }
     }
 
+    // The first version knew only three course types
+    const [stream] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM classes LIKE 'stream'");
+    if (String(stream[0]?.["Type"]).startsWith("enum")) {
+      await connection.query("ALTER TABLE classes MODIFY stream VARCHAR(40) NOT NULL DEFAULT 'Science'");
+    }
+
     const email = (process.env["ADMIN_EMAIL"] || "").trim().toLowerCase();
     const password = process.env["ADMIN_PASSWORD"] || "";
     if (email && password) {

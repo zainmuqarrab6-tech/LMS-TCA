@@ -1,7 +1,9 @@
 // Shared TypeScript interfaces used across both client UI and server functions
 
 export type UserRole = "admin" | "teacher" | "student" | "parent";
-export type AcademicStream = "Science" | "Commerce" | "Arts";
+/** Kind of course. The admin may write any other when adding a class. */
+export type AcademicStream = string;
+export const COURSE_TYPES = ["Science", "Commerce", "Arts", "Computer"];
 
 export interface SessionUser {
   id: number;

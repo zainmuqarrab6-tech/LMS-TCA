@@ -46,7 +46,7 @@ function DashboardPage() {
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <p className="text-xs uppercase tracking-[0.18em] text-amber-300 font-semibold">
-              {user.stream ? `${user.stream} Stream` : "Academic Portal"}
+              {user.stream ? user.stream : "Academic Portal"}
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-bold mt-1">
               Welcome back, {user.name.split(" ")[0]}!

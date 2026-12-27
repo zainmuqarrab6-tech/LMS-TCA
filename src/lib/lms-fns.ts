@@ -18,7 +18,6 @@ import { ownStudentIds, requireOwnSubject, studentClasses, subjectScope, taughtC
 import { requireRole, requireUser } from "./server/auth";
 import { addDaysPK, parseVideoSource, toNotesPreviewUrl, todayPK } from "./utils";
 
-const STREAMS = ["Science", "Commerce", "Arts"] as const;
 const LOCKED = "Enroll in an active batch and complete payment verification to unlock lectures.";
 
 /** May this student open things of this subject now? */
@@ -66,7 +65,7 @@ export const createClassFn = createServerFn({ method: "POST" })
     await requireRole(["admin"]);
     const res = await dbExec("INSERT INTO classes (name, stream, session_year) VALUES (?, ?, ?)", [
       input.text(data.name, "the class name", 120),
-      input.oneOf(data.stream, "the stream", STREAMS),
+      input.text(data.stream, "the course type", 40),
       input.text(data.sessionYear, "the session", 20),
     ]);
     return { ok: true, id: res.insertId };

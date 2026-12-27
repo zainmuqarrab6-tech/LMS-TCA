@@ -118,6 +118,15 @@ test("sign-in: wrong password, limit, closed account, new password ends old sign
   assert.equal(await as("forged", "getCurrentUserFn"), null);
 });
 
+test("course types: Computer, Arts or any other the admin writes", options, async () => {
+  for (const stream of ["Computer", "Arts", "Languages"]) {
+    await as("admin", "createClassFn", { name: `${stream} course`, stream, sessionYear: "2026" });
+  }
+  await refuse("admin", "createClassFn", { name: "x", stream: " ", sessionYear: "2026" }, /course type/);
+  const types = (await as("admin", "getClassesFn")).map((c) => c.stream);
+  assert.ok(["Computer", "Arts", "Languages"].every((t) => types.includes(t)));
+});
+
 test("accounts: only the admin, no double e-mail, no role change, admin cannot lock themselves out", options, async () => {
   const data = { name: "X", email: "s1@test.pk", password: PASS, role: "admin" };
   for (const who of ["t1", "s1", "p1"]) {

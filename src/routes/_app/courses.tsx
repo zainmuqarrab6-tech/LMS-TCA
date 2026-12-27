@@ -45,7 +45,7 @@ function CoursesPage() {
                   )}
                 >
                   <span className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                    {s.code}
+                    {s.stream}, {s.code}
                     {!s.hasAccess && <Lock className="size-4" aria-label="Locked" />}
                   </span>
                   <span className="mt-1 block truncate font-display text-base font-bold">{s.name}</span>

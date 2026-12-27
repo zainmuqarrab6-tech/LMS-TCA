@@ -7,7 +7,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 CREATE TABLE IF NOT EXISTS classes (
   id INT AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(120) NOT NULL,
-  stream ENUM('Science', 'Commerce', 'Arts') NOT NULL DEFAULT 'Science',
+  stream VARCHAR(40) NOT NULL DEFAULT 'Science',
   session_year VARCHAR(20) NOT NULL DEFAULT '2026-2027',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_class_session (name, session_year)

@@ -6,7 +6,7 @@ import { Field, ListState, Modal, PageTitle, inputCls, plainBtn, primaryBtn, sav
 import { saveUserFn } from "@/lib/auth-fns";
 import { createClassFn, getClassesFn, getSubjectsFn, saveSubjectFn } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
-import type { AcademicStream, SubjectItem, UserRole } from "@/lib/types";
+import { COURSE_TYPES, type SubjectItem, type UserRole } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/admin")({
   beforeLoad: ({ context }) => {
@@ -331,7 +331,7 @@ function Classes() {
   const queryClient = useQueryClient();
   const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
   const [name, setName] = useState("");
-  const [stream, setStream] = useState<AcademicStream>("Science");
+  const [stream, setStream] = useState("");
   const [sessionYear, setSessionYear] = useState("2026-2027");
   const [busy, setBusy] = useState(false);
   return (
@@ -351,15 +351,16 @@ function Classes() {
           setBusy(false);
         }}
       >
-        <Field label="Class name">
+        <Field label="Class or course name">
           <input required maxLength={120} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <Field label="Stream">
-          <select className={inputCls} value={stream} onChange={(e) => setStream(e.target.value as AcademicStream)}>
-            <option value="Science">Science</option>
-            <option value="Commerce">Commerce</option>
-            <option value="Arts">Arts</option>
-          </select>
+        <Field label="Course type (choose or write)">
+          <input required maxLength={40} list="course-types" className={inputCls} value={stream} onChange={(e) => setStream(e.target.value)} />
+          <datalist id="course-types">
+            {[...new Set([...COURSE_TYPES, ...(classes.data ?? []).map((c) => c.stream)])].map((t) => (
+              <option key={t} value={t} />
+            ))}
+          </datalist>
         </Field>
         <Field label="Session">
           <input required maxLength={20} className={inputCls} value={sessionYear} onChange={(e) => setSessionYear(e.target.value)} />
