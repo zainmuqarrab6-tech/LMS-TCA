@@ -23,6 +23,9 @@ export interface ClassGroup {
   name: string;
   stream: AcademicStream;
   sessionYear: string;
+  /** Only for courses with exact dates. */
+  startDate: string | null;
+  endDate: string | null;
   studentCount?: number;
 }
 

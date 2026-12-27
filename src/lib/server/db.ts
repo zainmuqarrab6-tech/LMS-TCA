@@ -38,6 +38,8 @@ function getPool(): mysql.Pool {
 
 /** Columns added after the first version, for databases that were created with it. */
 const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
+  ["classes", "start_date", "DATE NULL"],
+  ["classes", "end_date", "DATE NULL"],
   ["assignments", "lesson_id", "INT NULL"],
   ["assignment_submissions", "submission_file_name", "VARCHAR(255) NULL"],
   ["assignment_submissions", "submission_file_mime", "VARCHAR(120) NULL"],

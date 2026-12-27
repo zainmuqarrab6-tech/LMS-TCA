@@ -114,6 +114,15 @@ export function addDaysPK(day: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Last day of a course of so many months: 28 Dec + 3 months ends on 27 Mar, 1 Jan on 31 Mar. */
+export function sessionEnd(start: string, months: number): string {
+  const [year = 0, month = 1, day = 1] = start.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, month - 1 + months + 1, 0));
+  // 30 Nov + 3 months: February has no 30th, so the course ends with the month
+  if (day > lastDay.getUTCDate()) return lastDay.toISOString().slice(0, 10);
+  return new Date(Date.UTC(year, month - 1 + months, day - 1)).toISOString().slice(0, 10);
+}
+
 /** What to tell the person when a request failed. Codes in capitals are for the program. */
 export function errorText(err: unknown, fallback: string): string {
   const message = err instanceof Error ? err.message : "";

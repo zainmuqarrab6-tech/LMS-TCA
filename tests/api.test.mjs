@@ -71,7 +71,7 @@ before(async () => {
   // Two classes with one teacher and one student each; "paid" has a batch with a fee
   assert.equal((await as("admin", "loginFn", { email: " BOSS@test.pk", password: PASS })).ok, true);
   for (const c of ["free", "paid"]) {
-    ids[c] = (await as("admin", "createClassFn", { name: c, stream: "Science", sessionYear: "2026" })).id;
+    ids[c] = (await as("admin", "saveClassFn", { name: c, stream: "Science", sessionYear: "2026" })).id;
   }
   const user = async (key, data) => {
     ids[key] = (await as("admin", "saveUserFn", { name: key, email: `${key}@test.pk`, password: PASS, ...data })).id;
@@ -120,11 +120,24 @@ test("sign-in: wrong password, limit, closed account, new password ends old sign
 
 test("course types: Computer, Arts or any other the admin writes", options, async () => {
   for (const stream of ["Computer", "Arts", "Languages"]) {
-    await as("admin", "createClassFn", { name: `${stream} course`, stream, sessionYear: "2026" });
+    await as("admin", "saveClassFn", { name: `${stream} course`, stream, sessionYear: "2026" });
   }
-  await refuse("admin", "createClassFn", { name: "x", stream: " ", sessionYear: "2026" }, /course type/);
+  await refuse("admin", "saveClassFn", { name: "x", stream: " ", sessionYear: "2026" }, /course type/);
   const types = (await as("admin", "getClassesFn")).map((c) => c.stream);
   assert.ok(["Computer", "Arts", "Languages"].every((t) => types.includes(t)));
+});
+
+test("a short course keeps its exact dates and can be changed", options, async () => {
+  const course = { name: "Office", stream: "Computer", startDate: "2026-12-28", endDate: "2027-03-27" };
+  const { id } = await as("admin", "saveClassFn", course);
+  const get = async () => (await as("admin", "getClassesFn")).find((c) => c.id === id);
+  assert.deepEqual([(await get()).startDate, (await get()).endDate, (await get()).sessionYear], ["2026-12-28", "2027-03-27", "Dec 2026 - Mar 2027"]);
+  await refuse("admin", "saveClassFn", course, /already exists/);
+  await refuse("admin", "saveClassFn", { ...course, name: "B", endDate: "2026-12-01" }, /before the start/);
+  await refuse("admin", "saveClassFn", { ...course, name: "B", endDate: "" }, /End date/);
+  await refuse("t1", "saveClassFn", { ...course, id }, FORBIDDEN);
+  await as("admin", "saveClassFn", { id, name: "Office", stream: "Computer", sessionYear: "2027" });
+  assert.deepEqual([(await get()).startDate, (await get()).sessionYear], [null, "2027"]);
 });
 
 test("accounts: only the admin, no double e-mail, no role change, admin cannot lock themselves out", options, async () => {

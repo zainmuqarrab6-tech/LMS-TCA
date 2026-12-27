@@ -2,6 +2,7 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock, Plus, Upload } from "lucide-react";
+import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
   createBatchFn,
@@ -333,7 +334,15 @@ function BatchForm({ onClose }: { onClose: () => void }) {
         <input required maxLength={160} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
       </Field>
       <Field label="Class">
-        <select required className={inputCls} value={form.classId} onChange={(e) => set("classId", e.target.value)}>
+        <select required className={inputCls} value={form.classId} onChange={(e) => {
+            // A course with exact dates gives them to its batch
+            const course = classes.data?.find((c) => String(c.id) === e.target.value);
+            setForm((f) => ({
+              ...f,
+              classId: e.target.value,
+              ...(course?.startDate && { startDate: course.startDate, endDate: course.endDate ?? "" }),
+            }));
+          }}>
           <option value="">Choose a class</option>
           {classes.data?.map((c) => (
             <option key={c.id} value={c.id}>
@@ -348,12 +357,12 @@ function BatchForm({ onClose }: { onClose: () => void }) {
       <Field label="Short description (optional)">
         <input className={inputCls} value={form.description} onChange={(e) => set("description", e.target.value)} />
       </Field>
-      <Field label="Start date">
-        <input required type="date" className={inputCls} value={form.startDate} onChange={(e) => set("startDate", e.target.value)} />
-      </Field>
-      <Field label="End date (optional)">
-        <input type="date" min={form.startDate} className={inputCls} value={form.endDate} onChange={(e) => set("endDate", e.target.value)} />
-      </Field>
+      <SessionDates
+        key={form.classId}
+        start={form.startDate}
+        end={form.endDate}
+        onChange={(startDate, endDate) => setForm((f) => ({ ...f, startDate, endDate }))}
+      />
       <Field label="Where should students send the fee?" className="sm:col-span-2">
         <textarea
           rows={2}

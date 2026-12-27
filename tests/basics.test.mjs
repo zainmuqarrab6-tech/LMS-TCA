@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as input from "../src/lib/input.ts";
-import { addDaysPK, errorText, formatDatePK, formatDateTimePK, parseVideoSource, todayPK, toNotesPreviewUrl } from "../src/lib/utils.ts";
+import { addDaysPK, errorText, formatDatePK, formatDateTimePK, parseVideoSource, sessionEnd, todayPK, toNotesPreviewUrl } from "../src/lib/utils.ts";
 
 test("dates are Pakistan time wherever the server runs", () => {
   assert.equal(todayPK(new Date("2026-12-31T20:00:00Z")), "2027-01-01");
@@ -10,6 +10,19 @@ test("dates are Pakistan time wherever the server runs", () => {
   assert.equal(formatDatePK("2026-12-30"), "30 Dec 2026");
   assert.equal(formatDateTimePK("2026-12-30 18:05:00"), "30 Dec 2026, 6:05 PM");
   assert.equal(formatDatePK(null), "—");
+});
+
+test("a course of some months ends on the right day", () => {
+  for (const [start, months, end] of [
+    ["2026-12-28", 3, "2027-03-27"],
+    ["2027-01-01", 3, "2027-03-31"],
+    ["2026-11-30", 3, "2027-02-28"],
+    ["2027-11-30", 3, "2028-02-29"],
+    ["2026-11-29", 3, "2027-02-28"],
+    ["2027-01-31", 3, "2027-04-30"],
+    ["2027-03-01", 12, "2028-02-29"],
+    ["2026-12-31", 1, "2027-01-30"],
+  ]) assert.equal(sessionEnd(start, months), end, `${start} + ${months}`);
 });
 
 test("only real dates, times and numbers pass", () => {

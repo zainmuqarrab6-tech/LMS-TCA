@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS classes (
   name VARCHAR(120) NOT NULL,
   stream VARCHAR(40) NOT NULL DEFAULT 'Science',
   session_year VARCHAR(20) NOT NULL DEFAULT '2026-2027',
+  start_date DATE NULL,
+  end_date DATE NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_class_session (name, session_year)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

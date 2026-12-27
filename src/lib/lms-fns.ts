@@ -40,9 +40,11 @@ export const getClassesFn = createServerFn({ method: "GET" }).handler(async (): 
     name: string;
     stream: AcademicStream;
     session_year: string;
+    start_date: string | null;
+    end_date: string | null;
     student_count: number;
   }>(
-    `SELECT c.id, c.name, c.stream, c.session_year, COUNT(u.id) AS student_count
+    `SELECT c.id, c.name, c.stream, c.session_year, c.start_date, c.end_date, COUNT(u.id) AS student_count
      FROM classes c
      LEFT JOIN users u ON u.class_id = c.id AND u.role = 'student' AND u.is_active = 1
      ${taught ? `WHERE c.id IN (${marks(taught)})` : ""}
@@ -55,20 +57,58 @@ export const getClassesFn = createServerFn({ method: "GET" }).handler(async (): 
     name: r.name,
     stream: r.stream,
     sessionYear: r.session_year,
+    startDate: r.start_date,
+    endDate: r.end_date,
     studentCount: Number(r.student_count),
   }));
 });
 
-export const createClassFn = createServerFn({ method: "POST" })
-  .validator((data: { name: string; stream: AcademicStream; sessionYear: string }) => data)
+const monthName = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+
+/** A class has either a session name ("2026-2027") or exact dates. */
+export const saveClassFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      /** Left out for a new class. */
+      id?: number | null;
+      name: string;
+      stream: AcademicStream;
+      sessionYear?: string;
+      startDate?: string | null;
+      endDate?: string | null;
+    }) => data,
+  )
   .handler(async ({ data }) => {
     await requireRole(["admin"]);
-    const res = await dbExec("INSERT INTO classes (name, stream, session_year) VALUES (?, ?, ?)", [
-      input.text(data.name, "the class name", 120),
-      input.text(data.stream, "the course type", 40),
-      input.text(data.sessionYear, "the session", 20),
-    ]);
-    return { ok: true, id: res.insertId };
+    const name = input.text(data.name, "the class name", 120);
+    const stream = input.text(data.stream, "the course type", 40);
+    const start = data.startDate ? input.date(data.startDate, "Start date") : null;
+    const end = start ? input.date(data.endDate, "End date") : null;
+    if (start && end && end < start) throw new Error("The end date is before the start date.");
+    const session =
+      start && end ? `${monthName(start)} - ${monthName(end)}` : input.text(data.sessionYear, "the session", 20);
+    const values = [name, stream, session, start, end];
+    try {
+      if (data.id) {
+        const id = input.id(data.id, "the class");
+        await dbExec(
+          "UPDATE classes SET name = ?, stream = ?, session_year = ?, start_date = ?, end_date = ? WHERE id = ?",
+          [...values, id],
+        );
+        return { ok: true, id };
+      }
+      const res = await dbExec(
+        "INSERT INTO classes (name, stream, session_year, start_date, end_date) VALUES (?, ?, ?, ?, ?)",
+        values,
+      );
+      return { ok: true, id: res.insertId };
+    } catch (err) {
+      if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
+        throw new Error("A class with this name and session already exists.");
+      }
+      throw err;
+    }
   });
 
 export const getSubjectsFn = createServerFn({ method: "GET" }).handler(async (): Promise<SubjectItem[]> => {

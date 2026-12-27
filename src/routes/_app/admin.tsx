@@ -2,11 +2,13 @@ import { useState } from "react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus } from "lucide-react";
+import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import { saveUserFn } from "@/lib/auth-fns";
-import { createClassFn, getClassesFn, getSubjectsFn, saveSubjectFn } from "@/lib/lms-fns";
+import { getClassesFn, getSubjectsFn, saveClassFn, saveSubjectFn } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
-import { COURSE_TYPES, type SubjectItem, type UserRole } from "@/lib/types";
+import { formatDatePK, sessionEnd, todayPK } from "@/lib/utils";
+import { COURSE_TYPES, type ClassGroup, type SubjectItem, type UserRole } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/admin")({
   beforeLoad: ({ context }) => {
@@ -328,47 +330,15 @@ function SubjectDialog({ subject, onClose }: { subject: SubjectItem | null; onCl
 }
 
 function Classes() {
-  const queryClient = useQueryClient();
   const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
-  const [name, setName] = useState("");
-  const [stream, setStream] = useState("");
-  const [sessionYear, setSessionYear] = useState("2026-2027");
-  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<ClassGroup | "new" | null>(null);
   return (
     <div className="lms-card">
-      <form
-        className="grid items-end gap-3 border-b border-border p-4 sm:grid-cols-2 lg:grid-cols-4"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          setBusy(true);
-          const ok = await save(
-            () => createClassFn({ data: { name, stream, sessionYear } }),
-            "Class added.",
-            "The class could not be saved.",
-          );
-          if (ok) setName("");
-          await queryClient.invalidateQueries({ queryKey: ["classes"] });
-          setBusy(false);
-        }}
-      >
-        <Field label="Class or course name">
-          <input required maxLength={120} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
-        </Field>
-        <Field label="Course type (choose or write)">
-          <input required maxLength={40} list="course-types" className={inputCls} value={stream} onChange={(e) => setStream(e.target.value)} />
-          <datalist id="course-types">
-            {[...new Set([...COURSE_TYPES, ...(classes.data ?? []).map((c) => c.stream)])].map((t) => (
-              <option key={t} value={t} />
-            ))}
-          </datalist>
-        </Field>
-        <Field label="Session">
-          <input required maxLength={20} className={inputCls} value={sessionYear} onChange={(e) => setSessionYear(e.target.value)} />
-        </Field>
-        <button type="submit" disabled={busy} className={primaryBtn}>
-          <Plus className="size-4" /> Add class
+      <div className="border-b border-border p-4">
+        <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
+          <Plus className="size-4" /> New class or course
         </button>
-      </form>
+      </div>
       {!classes.data?.length ? (
         <ListState query={classes} empty="No classes yet." />
       ) : (
@@ -378,14 +348,93 @@ function Classes() {
               <div className="min-w-0">
                 <p className="break-words font-semibold text-academy-navy">{c.name}</p>
                 <p className="text-xs text-muted-foreground">
-                  {c.stream}, {c.sessionYear}
+                  {c.stream}, {c.startDate ? `${formatDatePK(c.startDate)} to ${formatDatePK(c.endDate)}` : c.sessionYear}
+                </p>
+                <p className="text-xs text-slate-600">
+                  {c.studentCount} {c.studentCount === 1 ? "student" : "students"}
                 </p>
               </div>
-              <p className="shrink-0 text-xs font-semibold">{c.studentCount} students</p>
+              <button type="button" className={plainBtn} aria-label={`Edit ${c.name}`} onClick={() => setEditing(c)}>
+                <Pencil className="size-4" />
+              </button>
             </li>
           ))}
         </ul>
       )}
+      {editing && (
+        <ClassDialog
+          group={editing === "new" ? null : editing}
+          types={[...new Set([...COURSE_TYPES, ...(classes.data ?? []).map((c) => c.stream)])]}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; types: string[]; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [form, setForm] = useState({
+    name: group?.name ?? "",
+    stream: group?.stream ?? "",
+    sessionYear: group && !group.startDate ? group.sessionYear : "2026-2027",
+    startDate: group?.startDate ?? todayPK(),
+    endDate: group?.endDate ?? sessionEnd(todayPK(), 3),
+  });
+  const set = (change: Partial<typeof form>) => setForm((f) => ({ ...f, ...change }));
+  const [byDates, setByDates] = useState(Boolean(group?.startDate));
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal title={group ? `Edit ${group.name}` : "New class or course"} onClose={onClose}>
+      <form
+        className="grid gap-4 sm:grid-cols-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          const ok = await save(
+            () => saveClassFn({ data: { ...form, id: group?.id, startDate: byDates ? form.startDate : null } }),
+            "Class saved.",
+            "The class could not be saved.",
+          );
+          setBusy(false);
+          if (!ok) return;
+          await queryClient.invalidateQueries();
+          onClose();
+        }}
+      >
+        <Field label="Class or course name">
+          <input required maxLength={120} className={inputCls} value={form.name} onChange={(e) => set({ name: e.target.value })} />
+        </Field>
+        <Field label="Course type (choose or write)">
+          <input required maxLength={40} list="course-types" className={inputCls} value={form.stream} onChange={(e) => set({ stream: e.target.value })} />
+          <datalist id="course-types">
+            {types.map((t) => (
+              <option key={t} value={t} />
+            ))}
+          </datalist>
+        </Field>
+        <Field label="Session" className="sm:col-span-2">
+          <select className={inputCls} value={byDates ? "dates" : "year"} onChange={(e) => setByDates(e.target.value === "dates")}>
+            <option value="year">Full academic year</option>
+            <option value="dates">Short course (3 months or other)</option>
+          </select>
+        </Field>
+        {byDates ? (
+          <SessionDates
+            endRequired
+            start={form.startDate}
+            end={form.endDate}
+            onChange={(startDate, endDate) => set({ startDate, endDate })}
+          />
+        ) : (
+          <Field label="Year, for example 2026-2027">
+            <input required maxLength={20} className={inputCls} value={form.sessionYear} onChange={(e) => set({ sessionYear: e.target.value })} />
+          </Field>
+        )}
+        <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>
+          {busy ? "Saving…" : "Save class"}
+        </button>
+      </form>
+    </Modal>
   );
 }
