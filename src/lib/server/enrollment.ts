@@ -22,3 +22,9 @@ export async function generateApplicationNo(
   const seq = Number(row?.next_id ?? 1);
   return `TCA-${year}-${String(seq).padStart(4, "0")}`;
 }
+
+/** Generates a readable official receipt reference like TCA-RCP-2027-0001. */
+export function generateReceiptNo(enrollmentId: number): string {
+  const year = new Date().getFullYear();
+  return `TCA-RCP-${year}-${String(enrollmentId).padStart(4, "0")}`;
+}

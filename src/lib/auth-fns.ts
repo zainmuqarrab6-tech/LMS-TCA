@@ -207,6 +207,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
     startsAt: string;
     hasStarted: boolean;
     adminNote: string | null;
+    receiptNo: string | null;
     certificateNo: string | null;
   }[] = [];
   if (studentIds.length > 0) {
@@ -224,13 +225,14 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       starts_at: string;
       has_started: number;
       admin_note: string | null;
+      receipt_no: string | null;
       certificate_no: string | null;
     }>(
       `SELECT be.id, be.application_no, be.batch_id, b.title AS batch_title, c.name AS class_name,
               b.fee_amount, be.status, be.payment_confirmed, be.payment_method, be.transaction_id,
               TIMESTAMP(b.start_date, b.start_time) AS starts_at,
               TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started,
-              be.admin_note,
+              be.admin_note, be.receipt_no,
               cert.certificate_no
        FROM batch_enrollments be
        JOIN batches b ON b.id = be.batch_id
@@ -254,6 +256,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       startsAt: r.starts_at,
       hasStarted: Boolean(Number(r.has_started)),
       adminNote: r.admin_note,
+      receiptNo: r.receipt_no,
       certificateNo: r.certificate_no,
     }));
     const [att] = await dbQuery<{ total: number; present_like: number }>(

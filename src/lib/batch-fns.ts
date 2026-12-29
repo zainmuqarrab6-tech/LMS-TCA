@@ -1,14 +1,94 @@
 import { createServerFn } from "@tanstack/react-start";
 import * as input from "./input";
 import { NOT_PAID } from "./types";
-import type { AcademicStream, BatchEnrollmentAdminRow, BatchItem, FeePeriod, PaymentSettings, TeacherStudentRow } from "./types";
+import type {
+  AcademicStream,
+  BatchEnrollmentAdminRow,
+  BatchItem,
+  FeePeriod,
+  OfficialFeeReceipt,
+  PaymentSettings,
+  TeacherStudentRow,
+} from "./types";
 import { dbExec, dbQuery, marks, transaction } from "./server/db";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { ownStudentIds } from "./server/access";
 import { hashPassword, requireRole, requireUser, setSessionCookie } from "./server/auth";
-import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo } from "./server/enrollment";
+import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo, generateReceiptNo } from "./server/enrollment";
 import { countOnce, tooOften } from "./server/limits";
+import { sendFeeReceiptEmail } from "./server/mailer";
 import { getPaymentSettings, savePaymentSettings } from "./server/payment-settings";
+
+async function loadOfficialReceipt(enrollmentId: number): Promise<OfficialFeeReceipt | null> {
+  const [r] = await dbQuery<{
+    enrollment_id: number;
+    receipt_no: string | null;
+    application_no: string | null;
+    receipt_issued_at: string | null;
+    reviewed_at: string | null;
+    created_at: string;
+    student_name: string;
+    father_name: string | null;
+    cnic: string | null;
+    student_email: string;
+    student_phone: string | null;
+    roll_no: string | null;
+    course_name: string;
+    batch_title: string;
+    start_date: string;
+    end_date: string | null;
+    instructor_name: string | null;
+    amount_paid: string;
+    fee_amount: string;
+    fee_period: string;
+    payment_method: string;
+    transaction_id: string | null;
+    verified_by_name: string | null;
+    admin_note: string | null;
+  }>(
+    `SELECT be.id AS enrollment_id, be.receipt_no, be.application_no, be.receipt_issued_at, be.reviewed_at, be.created_at,
+            u.name AS student_name, u.father_name, u.cnic, u.email AS student_email, u.phone AS student_phone, u.roll_no,
+            c.name AS course_name, b.title AS batch_title, b.start_date, b.end_date,
+            (SELECT u2.name FROM subjects s2 JOIN users u2 ON u2.id = s2.teacher_id
+             WHERE s2.class_id = c.id AND s2.teacher_id IS NOT NULL
+             ORDER BY s2.id ASC LIMIT 1) AS instructor_name,
+            be.amount_paid, b.fee_amount, b.fee_period, be.payment_method, be.transaction_id,
+            rev.name AS verified_by_name, be.admin_note
+     FROM batch_enrollments be
+     JOIN batches b ON b.id = be.batch_id
+     JOIN classes c ON c.id = b.class_id
+     JOIN users u ON u.id = be.student_id
+     LEFT JOIN users rev ON rev.id = be.reviewed_by
+     WHERE be.id = ? AND be.status = 'approved' AND be.payment_confirmed = 1
+     LIMIT 1`,
+    [enrollmentId],
+  );
+  if (!r) return null;
+  return {
+    enrollmentId: r.enrollment_id,
+    receiptNo: r.receipt_no || generateReceiptNo(r.enrollment_id),
+    applicationNo: r.application_no,
+    issuedAt: r.receipt_issued_at ?? r.reviewed_at ?? r.created_at,
+    studentName: r.student_name,
+    fatherName: r.father_name,
+    cnic: r.cnic,
+    studentEmail: r.student_email,
+    studentPhone: r.student_phone,
+    rollNo: r.roll_no,
+    courseName: r.course_name,
+    batchTitle: r.batch_title,
+    startDate: r.start_date,
+    endDate: r.end_date,
+    instructorName: r.instructor_name,
+    amountPaid: Number(r.amount_paid),
+    feeAmount: Number(r.fee_amount),
+    feePeriod: r.fee_period === "monthly" ? "monthly" : "total",
+    paymentMethod: r.payment_method,
+    transactionId: r.transaction_id,
+    verifiedByName: r.verified_by_name,
+    adminNote: r.admin_note,
+  };
+}
 
 export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): Promise<BatchItem[]> => {
   const user = await requireUser();
@@ -76,10 +156,12 @@ export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): 
       amount_paid: string;
       preferred_timing: string | null;
       admin_note: string | null;
+      receipt_no: string | null;
+      receipt_issued_at: string | null;
       created_at: string;
     }>(
       `SELECT id, application_no, batch_id, status, payment_confirmed, transaction_id, payment_method,
-              amount_paid, preferred_timing, admin_note, created_at
+              amount_paid, preferred_timing, admin_note, receipt_no, receipt_issued_at, created_at
        FROM batch_enrollments WHERE student_id IN (${marks(studentIds)})
        ORDER BY FIELD(status, 'approved', 'pending', 'rejected'), id DESC`,
       studentIds,
@@ -96,6 +178,8 @@ export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): 
         amountPaid: Number(m.amount_paid),
         preferredTiming: m.preferred_timing,
         adminNote: m.admin_note,
+        receiptNo: m.receipt_no,
+        receiptIssuedAt: m.receipt_issued_at,
         createdAt: m.created_at,
       });
     }
@@ -273,18 +357,38 @@ export const requestBatchEnrollmentFn = createServerFn({ method: "POST" })
       );
       if (again.affectedRows === 0) {
         try {
-          await dbExec(
+          const ins = await dbExec(
             `INSERT INTO batch_enrollments
                (payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status, application_no, batch_id, student_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [...values, appNo, batchId, user.id],
             tx,
           );
+          if (free) {
+            await dbExec(
+              "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
+              [generateReceiptNo(ins.insertId), ins.insertId],
+              tx,
+            );
+          }
         } catch (err) {
           if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
             throw new Error("You have already sent a request for this batch.");
           }
           throw err;
+        }
+      } else if (free) {
+        const [reRow] = await dbQuery<{ id: number }>(
+          "SELECT id FROM batch_enrollments WHERE batch_id = ? AND student_id = ? LIMIT 1",
+          [batchId, user.id],
+          tx,
+        );
+        if (reRow) {
+          await dbExec(
+            "UPDATE batch_enrollments SET receipt_no = COALESCE(receipt_no, ?), receipt_issued_at = COALESCE(receipt_issued_at, NOW()) WHERE id = ?",
+            [generateReceiptNo(reRow.id), reRow.id],
+            tx,
+          );
         }
       }
       if (free) await dbExec(SET_CLASS, [batchId, user.id], tx);
@@ -323,6 +427,8 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       payment_confirmed: number;
       proof_file_name: string | null;
       status: "pending" | "approved" | "rejected";
+      receipt_no: string | null;
+      receipt_issued_at: string | null;
       admin_note: string | null;
       created_at: string;
     }>(
@@ -336,7 +442,7 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
               be.preferred_timing, be.applicant_notes, u.roll_no,
               be.payment_method, be.transaction_id, be.amount_paid, be.payment_confirmed,
               IF(be.proof_file_data IS NULL, NULL, COALESCE(be.proof_file_name, 'receipt')) AS proof_file_name,
-              be.status, be.admin_note, be.created_at
+              be.status, be.receipt_no, be.receipt_issued_at, be.admin_note, be.created_at
        FROM batch_enrollments be
        JOIN batches b ON b.id = be.batch_id
        JOIN classes c ON c.id = b.class_id
@@ -371,6 +477,8 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       paymentConfirmed: Boolean(Number(r.payment_confirmed)),
       proofFileName: r.proof_file_name,
       status: r.status,
+      receiptNo: r.receipt_no,
+      receiptIssuedAt: r.receipt_issued_at,
       adminNote: r.admin_note,
       createdAt: r.created_at,
     }));
@@ -391,18 +499,21 @@ export const getPaymentProofFn = createServerFn({ method: "GET" })
 
 export const reviewBatchEnrollmentFn = createServerFn({ method: "POST" })
   .validator((data: { enrollmentId: number; status: "approved" | "rejected"; adminNote?: string }) => data)
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<{ ok: true; receiptNo: string | null; emailSent: boolean }> => {
     const admin = await requireRole(["admin"]);
     const enrollmentId = input.id(data.enrollmentId, "the request");
     const status = input.oneOf(data.status, "approve or reject", ["approved", "rejected"] as const);
     const note = input.optionalText(data.adminNote, "The note", 255);
+    const generatedReceipt = status === "approved" ? generateReceiptNo(enrollmentId) : null;
     await transaction(async (tx) => {
       // Two admins cannot decide the same request twice
       const res = await dbExec(
         `UPDATE batch_enrollments
-         SET status = ?, payment_confirmed = IF(? = 'approved', 1, 0), admin_note = ?, reviewed_by = ?, reviewed_at = NOW()
+         SET status = ?, payment_confirmed = IF(? = 'approved', 1, 0), admin_note = ?, reviewed_by = ?, reviewed_at = NOW(),
+             receipt_no = IF(? = 'approved', COALESCE(receipt_no, ?), receipt_no),
+             receipt_issued_at = IF(? = 'approved', COALESCE(receipt_issued_at, NOW()), receipt_issued_at)
          WHERE id = ? AND status = 'pending'`,
-        [status, status, note, admin.id, enrollmentId],
+        [status, status, note, admin.id, status, generatedReceipt, status, enrollmentId],
         tx,
       );
       if (res.affectedRows === 0) throw new Error("This request was already decided. Please reload the page.");
@@ -423,7 +534,48 @@ export const reviewBatchEnrollmentFn = createServerFn({ method: "POST" })
       }
       if (row) await dbExec(SET_CLASS, [row.batch_id, row.student_id], tx);
     });
-    return { ok: true };
+
+    if (status === "approved") {
+      const receipt = await loadOfficialReceipt(enrollmentId);
+      if (receipt) {
+        const mail = await sendFeeReceiptEmail(receipt);
+        return { ok: true, receiptNo: receipt.receiptNo, emailSent: mail.sent };
+      }
+      return { ok: true, receiptNo: generatedReceipt, emailSent: false };
+    }
+    return { ok: true, receiptNo: null, emailSent: false };
+  });
+
+/** Admin, owning student, or linked parent can fetch an Official Fee Receipt for a confirmed enrollment. */
+export const getOfficialReceiptFn = createServerFn({ method: "GET" })
+  .validator((data: { enrollmentId: number }) => data)
+  .handler(async ({ data }): Promise<OfficialFeeReceipt> => {
+    const user = await requireRole(["admin", "student", "parent"]);
+    const enrollmentId = input.id(data.enrollmentId, "the receipt");
+    if (user.role !== "admin") {
+      const own = (await ownStudentIds(user)) ?? [];
+      if (own.length === 0) throw new Error("FORBIDDEN");
+      const [check] = await dbQuery<{ student_id: number }>(
+        "SELECT student_id FROM batch_enrollments WHERE id = ? AND status = 'approved' AND payment_confirmed = 1 LIMIT 1",
+        [enrollmentId],
+      );
+      if (!check || !own.includes(check.student_id)) throw new Error("FORBIDDEN");
+    }
+    const receipt = await loadOfficialReceipt(enrollmentId);
+    if (!receipt) throw new Error("This payment has not been confirmed yet.");
+    return receipt;
+  });
+
+/** Admin resends an official fee receipt email to the student. */
+export const resendReceiptEmailFn = createServerFn({ method: "POST" })
+  .validator((data: { enrollmentId: number }) => data)
+  .handler(async ({ data }): Promise<{ ok: true; emailSent: boolean; reason?: string }> => {
+    await requireRole(["admin"]);
+    const enrollmentId = input.id(data.enrollmentId, "the receipt");
+    const receipt = await loadOfficialReceipt(enrollmentId);
+    if (!receipt) throw new Error("This payment has not been confirmed yet.");
+    const mail = await sendFeeReceiptEmail(receipt);
+    return { ok: true, emailSent: mail.sent, reason: mail.reason };
   });
 
 // -------- Applying from the website --------
@@ -677,7 +829,7 @@ export const applyFn = createServerFn({ method: "POST" })
           throw err;
         }
         const appNo = await generateApplicationNo(tx);
-        await dbExec(
+        const enrIns = await dbExec(
           `INSERT INTO batch_enrollments
              (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -697,7 +849,14 @@ export const applyFn = createServerFn({ method: "POST" })
           ],
           tx,
         );
-        if (!mustPay) await dbExec(SET_CLASS, [batchId, id], tx);
+        if (!mustPay) {
+          await dbExec(
+            "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
+            [generateReceiptNo(enrIns.insertId), enrIns.insertId],
+            tx,
+          );
+          await dbExec(SET_CLASS, [batchId, id], tx);
+        }
         return { userId: id, applicationNo: appNo };
       });
       setSessionCookie(userId, hash);
@@ -781,7 +940,7 @@ export const enrollExistingStudentFn = createServerFn({ method: "POST" })
         );
         const appNo = await generateApplicationNo(tx);
         try {
-          await dbExec(
+          const enrIns = await dbExec(
             `INSERT INTO batch_enrollments
                (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -801,6 +960,13 @@ export const enrollExistingStudentFn = createServerFn({ method: "POST" })
             ],
             tx,
           );
+          if (!mustPay) {
+            await dbExec(
+              "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
+              [generateReceiptNo(enrIns.insertId), enrIns.insertId],
+              tx,
+            );
+          }
         } catch (err) {
           if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
             throw new Error("You have already enrolled in this batch. Check Batches & Payments.");
@@ -831,7 +997,7 @@ export const addStudentFn = createServerFn({ method: "POST" })
       feeReceived?: boolean;
     }) => data,
   )
-  .handler(async ({ data }): Promise<{ id: number; waits: boolean }> => {
+  .handler(async ({ data }): Promise<{ id: number; waits: boolean; receiptNo: string | null; emailSent: boolean }> => {
     const admin = await requireRole(["admin"]);
     const batchId = data.batchId ? input.id(data.batchId, "the batch") : null;
     const [batch] = batchId ? await dbQuery<{ fee_amount: string }>("SELECT fee_amount FROM batches WHERE id = ?", [batchId]) : [];
@@ -855,7 +1021,7 @@ export const addStudentFn = createServerFn({ method: "POST" })
           input.optionalText(data.rollNo, "The roll number", 40),
         ];
 
-    return transaction(async (tx) => {
+    const result = await transaction(async (tx) => {
       let id = existing ?? 0;
       try {
         if (account) {
@@ -870,10 +1036,12 @@ export const addStudentFn = createServerFn({ method: "POST" })
         if ((err as { code?: string }).code === "ER_DUP_ENTRY") throw new Error("Another account already uses this e-mail.");
         throw err;
       }
-      if (!batchId) return { id, waits: false };
+      if (!batchId) return { id, waits: false, enrollmentId: null as number | null, receiptNo: null as string | null };
       const appNo = await generateApplicationNo(tx);
+      let enrollmentId = 0;
+      let receiptNo: string | null = null;
       try {
-        await dbExec(
+        const ins = await dbExec(
           `INSERT INTO batch_enrollments
              (application_no, batch_id, student_id, payment_method, amount_paid, payment_confirmed, status, reviewed_by, reviewed_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'approved', NOW(), NULL))`,
@@ -890,6 +1058,15 @@ export const addStudentFn = createServerFn({ method: "POST" })
           ],
           tx,
         );
+        enrollmentId = ins.insertId;
+        if (!waits) {
+          receiptNo = generateReceiptNo(enrollmentId);
+          await dbExec(
+            "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
+            [receiptNo, enrollmentId],
+            tx,
+          );
+        }
       } catch (err) {
         if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
           throw new Error("This student has already applied for this batch. See Batches & Payments.");
@@ -897,6 +1074,16 @@ export const addStudentFn = createServerFn({ method: "POST" })
         throw err;
       }
       if (!waits) await dbExec(SET_CLASS, [batchId, id], tx);
-      return { id, waits };
+      return { id, waits, enrollmentId, receiptNo };
     });
+
+    let emailSent = false;
+    if (!result.waits && result.enrollmentId && fee > 0) {
+      const receipt = await loadOfficialReceipt(result.enrollmentId);
+      if (receipt) {
+        const mail = await sendFeeReceiptEmail(receipt);
+        emailSent = mail.sent;
+      }
+    }
+    return { id: result.id, waits: result.waits, receiptNo: result.receiptNo, emailSent };
   });

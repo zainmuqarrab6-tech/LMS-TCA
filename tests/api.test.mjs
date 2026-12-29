@@ -901,3 +901,36 @@ test("course completion certificates: criteria calculated, student gated until a
   const afterRevoke = await as("cert1", "getMyCertificatesFn");
   assert.equal(afterRevoke[0].certificate, null);
 });
+
+test("official fee payment receipt issued on payment confirmation and strictly scoped", options, async () => {
+  const bId = (await as("admin", "saveBatchFn", {
+    title: "Receipt Batch 1",
+    classId: ids.paid,
+    feeAmount: 1500,
+    feePeriod: "monthly",
+    startDate: "2027-01-15",
+    paymentInstructions: "JazzCash",
+  })).id;
+  await as("rcp1", "applyFn", {
+    batchId: bId,
+    name: "Hamza Tariq",
+    email: "rcp1@test.pk",
+    phone: "03001118801",
+    password: PASS,
+  });
+  const req = (await as("admin", "getBatchEnrollmentsAdminFn")).find((r) => r.studentEmail === "rcp1@test.pk");
+  await refuse("rcp1", "getOfficialReceiptFn", { enrollmentId: req.id }, /not been confirmed|FORBIDDEN/);
+
+  const approved = await as("admin", "reviewBatchEnrollmentFn", { enrollmentId: req.id, status: "approved" });
+  assert.match(approved.receiptNo, /^TCA-RCP-\d{4}-\d{4}$/);
+
+  const studentReceipt = await as("rcp1", "getOfficialReceiptFn", { enrollmentId: req.id });
+  assert.equal(studentReceipt.receiptNo, approved.receiptNo);
+  assert.equal(studentReceipt.feePeriod, "monthly");
+  assert.equal(studentReceipt.amountPaid, 1500);
+
+  const adminReceipt = await as("admin", "getOfficialReceiptFn", { enrollmentId: req.id });
+  assert.equal(adminReceipt.studentEmail, "rcp1@test.pk");
+
+  await refuse("s2", "getOfficialReceiptFn", { enrollmentId: req.id }, FORBIDDEN);
+});

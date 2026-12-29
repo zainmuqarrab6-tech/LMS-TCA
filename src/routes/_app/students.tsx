@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Link, createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Clock, GraduationCap, MessageSquare, Pencil, UserPlus } from "lucide-react";
+import { CheckCircle2, Clock, GraduationCap, MessageSquare, Pencil, Receipt, UserPlus } from "lucide-react";
 import { AccountDialog } from "@/components/AccountDialog";
+import { OfficialReceiptModal } from "@/components/FeeReceiptView";
 import { Field, ListState, Modal, PageTitle, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
   addStudentFn,
@@ -48,6 +49,7 @@ function AdminStudentsView() {
   const [adding, setAdding] = useState<DirectoryUser | "new" | null>(null);
   const [editing, setEditing] = useState<DirectoryUser | null>(null);
   const [reviewing, setReviewing] = useState<BatchEnrollmentAdminRow | null>(null);
+  const [receiptId, setReceiptId] = useState<number | null>(null);
 
   const students = (users.data ?? []).filter((u) => u.role === "student");
   const batchesOf = (id: number) => (enrollments.data ?? []).filter((e) => e.studentId === id && e.status !== "rejected");
@@ -249,6 +251,15 @@ function AdminStudentsView() {
                               Review Payment
                             </button>
                           )}
+                          {e.status === "approved" && e.paymentConfirmed && (
+                            <button
+                              type="button"
+                              className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                              onClick={() => setReceiptId(e.id)}
+                            >
+                              <Receipt className="size-3.5" /> Official Receipt
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -277,6 +288,9 @@ function AdminStudentsView() {
       )}
       {editing && <AccountDialog user={editing} students={students} onClose={() => setEditing(null)} />}
       {reviewing && <ReviewEnrollmentModal request={reviewing} onClose={() => setReviewing(null)} />}
+      {receiptId !== null && (
+        <OfficialReceiptModal enrollmentId={receiptId} isAdmin onClose={() => setReceiptId(null)} />
+      )}
     </div>
   );
 }

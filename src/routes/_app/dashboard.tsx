@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -14,6 +15,7 @@ import {
   Users,
   Video,
 } from "lucide-react";
+import { OfficialReceiptModal } from "@/components/FeeReceiptView";
 import { JoinLive } from "@/components/JoinLive";
 import { ListState } from "@/components/ui";
 import { getDashboardSummaryFn } from "@/lib/auth-fns";
@@ -27,6 +29,7 @@ export const Route = createFileRoute("/_app/dashboard")({
 
 function DashboardPage() {
   const { user } = Route.useRouteContext();
+  const [receiptId, setReceiptId] = useState<number | null>(null);
   const summary = useQuery({
     queryKey: ["dashboard-summary"],
     queryFn: () => getDashboardSummaryFn(),
@@ -320,6 +323,15 @@ function DashboardPage() {
                           View Status
                         </Link>
                       )}
+                      {confirmed && enr.receiptNo && (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptId(enr.id)}
+                          className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <Receipt className="size-3.5" /> Fee Receipt
+                        </button>
+                      )}
                       {enr.certificateNo && (
                         <Link
                           to="/certificates"
@@ -468,6 +480,9 @@ function DashboardPage() {
           )}
         </div>
       </div>
+      {receiptId !== null && (
+        <OfficialReceiptModal enrollmentId={receiptId} onClose={() => setReceiptId(null)} />
+      )}
     </div>
   );
 }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Lock, Pencil, Plus, Upload } from "lucide-react";
+import { CheckCircle2, Clock, Lock, Pencil, Plus, Receipt, Upload } from "lucide-react";
+import { OfficialReceiptModal } from "@/components/FeeReceiptView";
 import { PaymentAccountsCard, enabledPaymentMethods } from "@/components/PaymentAccountsCard";
 import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
@@ -34,6 +35,7 @@ function BatchesPage() {
   const isStudent = user.role === "student";
   const [editing, setEditing] = useState<BatchItem | "new" | null>(null);
   const [paying, setPaying] = useState<BatchItem | null>(null);
+  const [receiptEnrollmentId, setReceiptEnrollmentId] = useState<number | null>(null);
   const batches = useQuery({ queryKey: ["batches"], queryFn: () => getBatchesFn() });
 
   const { pay } = Route.useSearch();
@@ -180,6 +182,7 @@ function BatchesPage() {
                     batch={b}
                     canPay={isStudent}
                     onPay={() => setPaying(b)}
+                    onViewReceipt={() => setReceiptEnrollmentId(mine.id)}
                   />
                 )}
               </div>
@@ -188,6 +191,13 @@ function BatchesPage() {
         </div>
       )}
       {paying && <PaymentDialog batch={paying} onClose={() => setPaying(null)} />}
+      {receiptEnrollmentId !== null && (
+        <OfficialReceiptModal
+          enrollmentId={receiptEnrollmentId}
+          isAdmin={isAdmin}
+          onClose={() => setReceiptEnrollmentId(null)}
+        />
+      )}
     </div>
   );
 }
@@ -196,10 +206,12 @@ function StudentBatchStatus({
   batch: b,
   canPay,
   onPay,
+  onViewReceipt,
 }: {
   batch: BatchItem;
   canPay: boolean;
   onPay: () => void;
+  onViewReceipt: () => void;
 }) {
   const mine = b.myEnrollment;
   if (!mine) return null;
@@ -211,11 +223,16 @@ function StudentBatchStatus({
           <CheckCircle2 className="size-4 shrink-0" />
           {b.hasStarted ? "Payment Confirmed — Active" : `Payment Confirmed — Starts ${startText(b)}`}
         </p>
-        {b.hasStarted && (
-          <Link to="/courses" className={`${primaryBtn} w-full`}>
-            Open Lectures
-          </Link>
-        )}
+        <div className="grid gap-2">
+          {b.hasStarted && (
+            <Link to="/courses" className={`${primaryBtn} w-full`}>
+              Open Lectures
+            </Link>
+          )}
+          <button type="button" className={`${plainBtn} w-full`} onClick={onViewReceipt}>
+            <Receipt className="size-4" /> Official Fee Receipt{mine.receiptNo ? ` (${mine.receiptNo})` : ""}
+          </button>
+        </div>
       </div>
     );
   }
@@ -354,6 +371,7 @@ function Requests() {
     refetchInterval: 60_000,
   });
   const [reviewing, setReviewing] = useState<BatchEnrollmentAdminRow | null>(null);
+  const [receiptId, setReceiptId] = useState<number | null>(null);
   const [filter, setFilter] = useState<RequestFilter>("all");
   const [search, setSearch] = useState("");
 
@@ -502,42 +520,87 @@ function Requests() {
                     Review Payment
                   </button>
                 ) : (
-                  <span
-                    className={`rounded-full px-2.5 py-1 text-xs font-bold capitalize ${
-                      r.status === "approved" && r.paymentConfirmed
-                        ? "bg-emerald-50 text-emerald-700"
-                        : "bg-rose-50 text-rose-700"
-                    }`}
-                  >
-                    {r.status === "approved" && r.paymentConfirmed ? "Payment Confirmed" : r.status}
-                  </span>
+                  <>
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-bold capitalize ${
+                        r.status === "approved" && r.paymentConfirmed
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-rose-50 text-rose-700"
+                      }`}
+                    >
+                      {r.status === "approved" && r.paymentConfirmed ? "Payment Confirmed" : r.status}
+                    </span>
+                    {r.status === "approved" && r.paymentConfirmed && (
+                      <button type="button" className={plainBtn} onClick={() => setReceiptId(r.id)}>
+                        <Receipt className="size-4" /> Official Receipt
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </li>
           ))}
         </ul>
       )}
-      {reviewing && <ReviewDialog request={reviewing} onClose={() => setReviewing(null)} />}
+      {reviewing && (
+        <ReviewDialog
+          request={reviewing}
+          onClose={() => setReviewing(null)}
+          onIssuedReceipt={(id) => setReceiptId(id)}
+        />
+      )}
+      {receiptId !== null && (
+        <OfficialReceiptModal enrollmentId={receiptId} isAdmin onClose={() => setReceiptId(null)} />
+      )}
     </div>
   );
 }
 
-function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; onClose: () => void }) {
+function ReviewDialog({
+  request,
+  onClose,
+  onIssuedReceipt,
+}: {
+  request: BatchEnrollmentAdminRow;
+  onClose: () => void;
+  onIssuedReceipt?: (enrollmentId: number) => void;
+}) {
   const queryClient = useQueryClient();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   async function decide(status: "approved" | "rejected") {
     setBusy(true);
+    let issuedReceiptNo: string | null = null;
+    let emailSent = false;
     const ok = await save(
-      () => reviewBatchEnrollmentFn({ data: { enrollmentId: request.id, status, adminNote: note } }),
-      status === "approved"
-        ? "Payment confirmed! The batch is now unlocked for this student."
-        : "Payment rejected. The batch stays locked and the student can re-submit.",
+      async () => {
+        const res = await reviewBatchEnrollmentFn({ data: { enrollmentId: request.id, status, adminNote: note } });
+        issuedReceiptNo = res.receiptNo;
+        emailSent = res.emailSent;
+      },
+      null,
       "The decision could not be saved.",
     );
     await queryClient.invalidateQueries();
     setBusy(false);
-    if (ok) onClose();
+    if (ok) {
+      if (status === "approved") {
+        const { toast } = await import("sonner");
+        toast.success(
+          issuedReceiptNo
+            ? emailSent
+              ? `Payment confirmed! Official Receipt ${issuedReceiptNo} issued & emailed.`
+              : `Payment confirmed! Official Receipt ${issuedReceiptNo} issued.`
+            : "Payment confirmed! Batch is now unlocked.",
+        );
+        onClose();
+        onIssuedReceipt?.(request.id);
+      } else {
+        const { toast } = await import("sonner");
+        toast.success("Payment rejected. The batch stays locked and the student can re-submit.");
+        onClose();
+      }
+    }
   }
   return (
     <Modal title={`Confirm Payment: ${request.studentName}`} onClose={onClose}>

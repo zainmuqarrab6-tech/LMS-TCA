@@ -65,6 +65,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["doubt_threads", "lesson_id", "INT NULL"],
   ["certificates", "instructor_name", "VARCHAR(120) NULL"],
   ["batches", "fee_period", "VARCHAR(20) NOT NULL DEFAULT 'total'"],
+  ["batch_enrollments", "receipt_no", "VARCHAR(40) NULL"],
+  ["batch_enrollments", "receipt_issued_at", "DATETIME NULL"],
 ];
 
 /** Ensures only the 10 skill courses (3 Months / 6 Months) exist in classes + subjects, and removes unused school classes. */
@@ -332,6 +334,14 @@ async function prepareDatabase(): Promise<void> {
     // Backfill payment_confirmed for previously approved enrollments
     await connection.query(
       "UPDATE batch_enrollments SET payment_confirmed = 1 WHERE status = 'approved' AND payment_confirmed = 0",
+    );
+
+    // Backfill receipt numbers for previously confirmed enrollments
+    await connection.query(
+      `UPDATE batch_enrollments
+       SET receipt_no = CONCAT('TCA-RCP-', YEAR(COALESCE(reviewed_at, created_at)), '-', LPAD(id, 4, '0')),
+           receipt_issued_at = COALESCE(reviewed_at, created_at)
+       WHERE status = 'approved' AND payment_confirmed = 1 AND receipt_no IS NULL`,
     );
 
     // Seed default global payment settings row (editable from Admin Dashboard -> Payment Accounts)

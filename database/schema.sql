@@ -172,6 +172,8 @@ CREATE TABLE IF NOT EXISTS batch_enrollments (
   proof_file_name VARCHAR(255) NULL,
   proof_file_data LONGTEXT NULL,
   status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  receipt_no VARCHAR(40) NULL,
+  receipt_issued_at DATETIME NULL,
   admin_note VARCHAR(255) NULL,
   reviewed_by INT NULL,
   reviewed_at DATETIME NULL,

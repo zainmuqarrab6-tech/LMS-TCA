@@ -1,5 +1,5 @@
 import { findAcademyCourseByTitle } from "../academy-courses";
-import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo } from "./enrollment";
+import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo, generateReceiptNo } from "./enrollment";
 import * as input from "../input";
 import { NOT_PAID } from "../types";
 import { hashPassword } from "./password";
@@ -253,7 +253,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           );
           const studentId = userRes.insertId;
           const appNo = await generateApplicationNo(tx);
-          await dbExec(
+          const enrIns = await dbExec(
             `INSERT INTO batch_enrollments
                (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -273,7 +273,14 @@ export async function handlePublicApi(request: Request): Promise<Response> {
             ],
             tx,
           );
-          if (!mustPay) await dbExec(SET_CLASS, [batchId, studentId], tx);
+          if (!mustPay) {
+            await dbExec(
+              "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
+              [generateReceiptNo(enrIns.insertId), enrIns.insertId],
+              tx,
+            );
+            await dbExec(SET_CLASS, [batchId, studentId], tx);
+          }
           return appNo;
         });
       } catch (err) {

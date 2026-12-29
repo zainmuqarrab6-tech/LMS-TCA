@@ -68,6 +68,8 @@ export interface BatchItem {
     amountPaid: number;
     preferredTiming: string | null;
     adminNote: string | null;
+    receiptNo?: string | null;
+    receiptIssuedAt?: string | null;
     createdAt: string;
   } | null;
 }
@@ -101,6 +103,8 @@ export interface BatchEnrollmentAdminRow {
   /** The file itself is loaded only when it is opened. */
   proofFileName: string | null;
   status: "pending" | "approved" | "rejected";
+  receiptNo?: string | null;
+  receiptIssuedAt?: string | null;
   adminNote: string | null;
   createdAt: string;
 }
@@ -478,4 +482,29 @@ export interface CertificateCandidateRow {
   suggestedCertNo: string;
   criteria: CompletionCriteria;
   certificate: CertificateRecord | null;
+}
+
+export interface OfficialFeeReceipt {
+  enrollmentId: number;
+  receiptNo: string;
+  applicationNo: string | null;
+  issuedAt: string;
+  studentName: string;
+  fatherName: string | null;
+  cnic: string | null;
+  studentEmail: string;
+  studentPhone: string | null;
+  rollNo: string | null;
+  courseName: string;
+  batchTitle: string;
+  startDate: string;
+  endDate: string | null;
+  instructorName: string | null;
+  amountPaid: number;
+  feeAmount: number;
+  feePeriod: FeePeriod;
+  paymentMethod: string;
+  transactionId: string | null;
+  verifiedByName: string | null;
+  adminNote: string | null;
 }
