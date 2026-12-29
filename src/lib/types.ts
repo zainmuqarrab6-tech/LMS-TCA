@@ -341,6 +341,8 @@ export interface DoubtThreadItem {
   id: number;
   subjectId: number;
   subjectName: string;
+  lessonId?: number | null;
+  lessonTitle?: string | null;
   classId: number;
   studentId: number;
   studentName: string;
@@ -359,4 +361,16 @@ export interface DoubtMessageItem {
   senderRole: UserRole;
   message: string;
   createdAt: string;
+}
+
+export interface LessonDiscussionItem {
+  id: number;
+  lessonId: number;
+  subjectId: number;
+  studentId: number;
+  studentName: string;
+  title: string;
+  status: "open" | "resolved";
+  createdAt: string;
+  messages: DoubtMessageItem[];
 }

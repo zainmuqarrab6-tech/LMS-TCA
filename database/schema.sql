@@ -314,12 +314,14 @@ CREATE TABLE IF NOT EXISTS announcements (
 CREATE TABLE IF NOT EXISTS doubt_threads (
   id INT AUTO_INCREMENT PRIMARY KEY,
   subject_id INT NOT NULL,
+  lesson_id INT NULL,
   student_id INT NOT NULL,
   title VARCHAR(200) NOT NULL,
   status ENUM('open', 'resolved') NOT NULL DEFAULT 'open',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_dt_subject FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
-  CONSTRAINT fk_dt_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+  CONSTRAINT fk_dt_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_dt_lesson (lesson_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS doubt_messages (

@@ -665,3 +665,43 @@ test("strict course/batch isolation, payment confirmation gate, and DigiSkills a
   await refuse("dg1", "getLessonsFn", { subjectId: s2Id }, LOCKED);
   assert.ok(!(await as("dg1", "getBatchesFn")).some((b) => b.id === b3));
 });
+
+test("video discussion: students ask, classmates and teachers answer, isolated to the course", options, async () => {
+  const cId = (await as("admin", "saveClassFn", { name: "Photoshop Course", stream: "Computer & IT", sessionYear: "3 Months / 6 Months", withSubject: true, teacherId: ids.t1 })).id;
+  const subId = (await as("t1", "getSubjectsFn")).find((s) => s.classId === cId).id;
+  const lecId = (await as("t1", "saveLessonFn", { subjectId: subId, title: "Layers Basics", videoUrl: "https://youtu.be/abcdefghij9" })).id;
+  const bId = (await as("admin", "saveBatchFn", { title: "PS Batch 1", classId: cId, feeAmount: 0, startDate: "2026-01-01" })).id;
+  const paidBatch = (await as("admin", "saveBatchFn", { title: "PS Paid Batch", classId: cId, feeAmount: 3000, startDate: "2026-01-01", paymentInstructions: "JazzCash" })).id;
+
+  await as("peer1", "applyFn", { batchId: bId, name: "Peer One", email: "peer1@test.pk", phone: "03001112223", password: PASS });
+  await as("peer2", "applyFn", { batchId: bId, name: "Peer Two", email: "peer2@test.pk", phone: "03001112224", password: PASS });
+  await as("unpaid", "applyFn", { batchId: paidBatch, name: "Unpaid User", email: "unpaid@test.pk", phone: "03001112225", password: PASS });
+
+  const q = await as("peer1", "createDoubtThreadFn", {
+    subjectId: subId,
+    lessonId: lecId,
+    title: "How to unlock Background layer?",
+    message: "Double click did not work for me.",
+  });
+
+  // Unpaid student and student from another course are blocked
+  await refuse("unpaid", "getLessonDiscussionsFn", { lessonId: lecId }, LOCKED);
+  await refuse("s2", "getLessonDiscussionsFn", { lessonId: lecId }, LOCKED);
+  await refuse("s2", "replyDoubtThreadFn", { threadId: q.id, message: "Wrong course" }, FORBIDDEN);
+
+  // Fellow student in the same open course reads and replies
+  const before = await as("peer2", "getLessonDiscussionsFn", { lessonId: lecId });
+  assert.equal(before.length, 1);
+  assert.equal(before[0].title, "How to unlock Background layer?");
+  await as("peer2", "replyDoubtThreadFn", { threadId: q.id, message: "Click the lock icon on the layer panel." });
+  const afterPeer = await as("peer1", "getLessonDiscussionsFn", { lessonId: lecId });
+  assert.equal(afterPeer[0].status, "open");
+  assert.equal(afterPeer[0].messages.length, 2);
+
+  // Teacher reads and posts official answer (resolved)
+  await as("t1", "replyDoubtThreadFn", { threadId: q.id, message: "Correct! Clicking the padlock converts it to Layer 0.", resolve: true });
+  const afterTeacher = await as("peer1", "getLessonDiscussionsFn", { lessonId: lecId });
+  assert.equal(afterTeacher[0].status, "resolved");
+  assert.equal(afterTeacher[0].messages.length, 3);
+  assert.equal(afterTeacher[0].messages[2].senderRole, "teacher");
+});

@@ -3,6 +3,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CheckCircle2, Circle, ClipboardList, ExternalLink, FileText, Lock, Pencil, PlayCircle, Plus, Trash2 } from "lucide-react";
+import { LessonDiscussion } from "@/components/LessonDiscussion";
 import { ProtectedVideoPlayer } from "@/components/ProtectedVideoPlayer";
 import { SubmitWork } from "@/components/SubmitWork";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
@@ -525,6 +526,7 @@ function Lecture({ lesson, onChange }: { lesson: LessonItem; onChange: () => Pro
         </div>
       </div>
       {lesson.assignment && <LectureTask task={lesson.assignment} onChange={onChange} />}
+      <LessonDiscussion key={`disc-${lesson.id}`} lessonId={lesson.id} subjectId={lesson.subjectId} user={user} />
     </div>
   );
 }

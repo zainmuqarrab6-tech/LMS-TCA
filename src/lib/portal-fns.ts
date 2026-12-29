@@ -8,6 +8,7 @@ import type {
   DoubtThreadItem,
   ExamMarkRow,
   FeeVoucherRow,
+  LessonDiscussionItem,
   LiveClassItem,
   SessionUser,
 } from "./types";
@@ -22,6 +23,7 @@ import {
   studentsOfClass,
   subjectScope,
   taughtClassIds,
+  weekTimes,
   type ClassStudent,
 } from "./server/access";
 import { announcementScope } from "./server/announcements";
@@ -690,6 +692,8 @@ export const getDoubtThreadsFn = createServerFn({ method: "GET" }).handler(async
   const rows = await dbQuery<{
     id: number;
     subject_id: number;
+    lesson_id: number | null;
+    lesson_title: string | null;
     subject_name: string;
     class_id: number;
     student_id: number;
@@ -700,13 +704,14 @@ export const getDoubtThreadsFn = createServerFn({ method: "GET" }).handler(async
     last_message_at: string;
     created_at: string;
   }>(
-    `SELECT dt.id, dt.subject_id, dt.student_id, dt.title, dt.status, dt.created_at,
+    `SELECT dt.id, dt.subject_id, dt.lesson_id, l.title AS lesson_title, dt.student_id, dt.title, dt.status, dt.created_at,
             s.name AS subject_name, s.class_id, u.name AS student_name,
             (SELECT COUNT(*) FROM doubt_messages dm WHERE dm.thread_id = dt.id) AS message_count,
             COALESCE((SELECT MAX(dm.created_at) FROM doubt_messages dm WHERE dm.thread_id = dt.id),
                      dt.created_at) AS last_message_at
      FROM doubt_threads dt
      JOIN subjects s ON s.id = dt.subject_id
+     LEFT JOIN lessons l ON l.id = dt.lesson_id
      JOIN users u ON u.id = dt.student_id
      WHERE ${scope.where}
      ORDER BY dt.status ASC, last_message_at DESC, dt.id DESC
@@ -716,6 +721,8 @@ export const getDoubtThreadsFn = createServerFn({ method: "GET" }).handler(async
   return rows.map((r) => ({
     id: r.id,
     subjectId: r.subject_id,
+    lessonId: r.lesson_id,
+    lessonTitle: r.lesson_title,
     subjectName: r.subject_name,
     classId: r.class_id,
     studentId: r.student_id,
@@ -728,21 +735,143 @@ export const getDoubtThreadsFn = createServerFn({ method: "GET" }).handler(async
   }));
 });
 
+export const getLessonDiscussionsFn = createServerFn({ method: "GET" })
+  .validator((data: { lessonId: number }) => data)
+  .handler(async ({ data }): Promise<LessonDiscussionItem[]> => {
+    const user = await requireUser();
+    const lessonId = input.id(data.lessonId, "the lecture");
+    const [lesson] = await dbQuery<{
+      id: number;
+      subject_id: number;
+      class_id: number;
+      week_no: number | null;
+    }>(
+      `SELECT l.id, l.subject_id, s.class_id, w.week_no
+       FROM lessons l
+       JOIN subjects s ON s.id = l.subject_id
+       LEFT JOIN course_weeks w ON w.id = l.week_id
+       WHERE l.id = ?`,
+      [lessonId],
+    );
+    if (!lesson) throw new Error("This lecture was not found.");
+
+    let parentIds: number[] | null = null;
+    if (user.role === "admin" || user.role === "teacher") {
+      await requireOwnSubject(user, lesson.subject_id);
+    } else {
+      const own = (await ownStudentIds(user)) ?? [];
+      if (own.length === 0) return [];
+      const access = await studentClasses(own);
+      if (!access.open.includes(lesson.class_id)) throw lockedError(access, lesson.class_id);
+      if (!weekTimes(access, lesson.class_id, lesson.week_no).open) {
+        throw new Error("This week is not open yet.");
+      }
+      if (user.role === "parent") parentIds = own;
+    }
+
+    const threadRows = await dbQuery<{
+      id: number;
+      lesson_id: number;
+      subject_id: number;
+      student_id: number;
+      student_name: string;
+      title: string;
+      status: "open" | "resolved";
+      created_at: string;
+    }>(
+      `SELECT dt.id, dt.lesson_id, dt.subject_id, dt.student_id, u.name AS student_name,
+              dt.title, dt.status, dt.created_at
+       FROM doubt_threads dt
+       JOIN users u ON u.id = dt.student_id
+       WHERE dt.lesson_id = ?
+         ${parentIds ? `AND dt.student_id IN (${marks(parentIds)})` : ""}
+       ORDER BY dt.status ASC, dt.id DESC
+       LIMIT 100`,
+      parentIds ? [lessonId, ...parentIds] : [lessonId],
+    );
+
+    if (threadRows.length === 0) return [];
+    const threadIds = threadRows.map((t) => t.id);
+    const msgRows = await dbQuery<{
+      id: number;
+      thread_id: number;
+      sender_id: number;
+      sender_name: string;
+      sender_role: SessionUser["role"];
+      message: string;
+      created_at: string;
+    }>(
+      `SELECT dm.id, dm.thread_id, dm.sender_id, dm.message, dm.created_at,
+              u.name AS sender_name, u.role AS sender_role
+       FROM doubt_messages dm
+       JOIN users u ON u.id = dm.sender_id
+       WHERE dm.thread_id IN (${marks(threadIds)})
+       ORDER BY dm.id ASC`,
+      threadIds,
+    );
+
+    const grouped = new Map<number, DoubtMessageItem[]>();
+    for (const m of msgRows) {
+      const list = grouped.get(m.thread_id) ?? [];
+      list.push({
+        id: m.id,
+        threadId: m.thread_id,
+        senderId: m.sender_id,
+        senderName: m.sender_name,
+        senderRole: m.sender_role,
+        message: m.message,
+        createdAt: m.created_at,
+      });
+      grouped.set(m.thread_id, list);
+    }
+
+    return threadRows.map((t) => ({
+      id: t.id,
+      lessonId: t.lesson_id,
+      subjectId: t.subject_id,
+      studentId: t.student_id,
+      studentName: t.student_name,
+      title: t.title,
+      status: t.status,
+      createdAt: t.created_at,
+      messages: grouped.get(t.id) ?? [],
+    }));
+  });
+
 export const createDoubtThreadFn = createServerFn({ method: "POST" })
-  .validator((data: { subjectId: number; title: string; message: string }) => data)
+  .validator((data: { subjectId: number; lessonId?: number | null; title: string; message: string }) => data)
   .handler(async ({ data }) => {
     const user = await requireRole(["student"]);
+    const key = `doubt|${user.id}`;
+    if (tooOften(key, 30)) throw new Error("Too many questions. Please wait a few minutes.");
+    countOnce(key);
+
     const subjectId = input.id(data.subjectId, "the subject");
+    const lessonId = data.lessonId ? input.id(data.lessonId, "the lecture") : null;
     const title = input.text(data.title, "the question title", 200);
     const message = input.text(data.message, "the question", 5000);
     const [subject] = await dbQuery<{ class_id: number }>("SELECT class_id FROM subjects WHERE id = ?", [subjectId]);
     const access = await studentClasses([user.id]);
     if (!subject) throw new Error("This subject was not found.");
     if (!access.open.includes(subject.class_id)) throw lockedError(access, subject.class_id);
+
+    if (lessonId) {
+      const [lesson] = await dbQuery<{ id: number; week_no: number | null }>(
+        `SELECT l.id, w.week_no
+         FROM lessons l LEFT JOIN course_weeks w ON w.id = l.week_id
+         WHERE l.id = ? AND l.subject_id = ?`,
+        [lessonId, subjectId],
+      );
+      if (!lesson) throw new Error("This lecture was not found.");
+      if (!weekTimes(access, subject.class_id, lesson.week_no).open) {
+        throw new Error("This week is not open yet.");
+      }
+    }
+
     return transaction(async (tx) => {
       const res = await dbExec(
-        "INSERT INTO doubt_threads (subject_id, student_id, title) VALUES (?, ?, ?)",
-        [subjectId, user.id, title],
+        "INSERT INTO doubt_threads (subject_id, lesson_id, student_id, title) VALUES (?, ?, ?, ?)",
+        [subjectId, lessonId, user.id, title],
         tx,
       );
       await dbExec(
@@ -790,6 +919,9 @@ export const replyDoubtThreadFn = createServerFn({ method: "POST" })
   .validator((data: { threadId: number; message: string; resolve?: boolean }) => data)
   .handler(async ({ data }) => {
     const user = await requireRole(["admin", "teacher", "student"]);
+    const key = `doubt-reply|${user.id}`;
+    if (tooOften(key, 60)) throw new Error("Too many replies. Please wait a few minutes.");
+    countOnce(key);
     const threadId = input.id(data.threadId, "the question");
     const message = input.text(data.message, "a reply", 5000);
     await requireThread(user, threadId);

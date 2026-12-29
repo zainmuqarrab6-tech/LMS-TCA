@@ -56,6 +56,11 @@ function DoubtsPage() {
                   {t.status === "resolved" && <CheckCircle2 className="size-4 text-emerald-600" aria-label="Answered" />}
                 </span>
                 <span className="mt-1 line-clamp-2 block break-words text-sm font-semibold text-academy-navy">{t.title}</span>
+                {t.lessonTitle && (
+                  <span className="mt-1 inline-block max-w-full truncate rounded bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-academy-royal">
+                    Lecture: {t.lessonTitle}
+                  </span>
+                )}
                 <span className="mt-1 block text-xs text-muted-foreground">
                   {t.studentName}, {t.messageCount} messages
                 </span>
@@ -99,7 +104,10 @@ function Thread({ thread }: { thread: DoubtThreadItem }) {
     <section className="lms-card flex min-w-0 flex-col p-4 lg:col-span-2">
       <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
         <div className="min-w-0">
-          <p className="text-xs font-semibold text-academy-royal">{thread.subjectName}</p>
+          <p className="text-xs font-semibold text-academy-royal">
+            {thread.subjectName}
+            {thread.lessonTitle ? ` • Lecture: ${thread.lessonTitle}` : ""}
+          </p>
           <h2 className="break-words font-display text-lg font-bold text-academy-navy">{thread.title}</h2>
         </div>
         <span
