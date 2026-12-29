@@ -124,52 +124,6 @@ export async function syncAcademyCourses(runner?: Runner): Promise<{
   return { addedCourses, addedSubjects, removedSchoolClasses, total: ACADEMY_COURSES.length };
 }
 
-async function prepareDatabase(): Promise<void> {
-  const connection = await getPool().getConnection();
-  try {
-    const statements = schemaSql
-      .replace(/^\s*--.*$/gm, "")
-      .split(/;\s*(?:\r?\n|$)/)
-      .map((s) => s.trim())
-      .filter((s) => s.startsWith("CREATE TABLE"));
-    for (const statement of statements) await connection.query(statement);
-
-    const [rows] = await connection.query<mysql.RowDataPacket[]>(
-      "SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()",
-    );
-    const existing = new Set(rows.map((r) => `${r["t"]}.${r["c"]}`.toLowerCase()));
-    for (const [table, column, definition] of ADDED_COLUMNS) {
-      if (!existing.has(`${table}.${column}`)) {
-        await connection.query(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-      }
-    }
-
-    // The first version knew only three course types
-    const [stream] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM classes LIKE 'stream'");
-    if (String(stream[0]?.["Type"]).startsWith("enum")) {
-      await connection.query("ALTER TABLE classes MODIFY stream VARCHAR(40) NOT NULL DEFAULT 'Science'");
-    }
-
-    // Work of a week has no fixed date: it closes when that week of the batch ends
-    const [due] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM assignments LIKE 'due_date'");
-    if (due[0]?.["Null"] === "NO") await connection.query("ALTER TABLE assignments MODIFY due_date DATETIME NULL");
-
-    // The first version knew only links to other apps
-    const [platform] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM live_classes LIKE 'platform'");
-    if (String(platform[0]?.["Type"]).startsWith("enum")) {
-      await connection.query("ALTER TABLE live_classes MODIFY platform VARCHAR(40) NOT NULL DEFAULT 'Zoom'");
-    }
-
-    // Backfill payment_confirmed for previously approved enrollments
-    await connection.query(
-      "UPDATE batch_enrollments SET payment_confirmed = 1 WHERE status = 'approved' AND payment_confirmed = 0",
-    );
-
-    if (process.env["NODE_ENV"] !== "test") {
-      await syncAcademyCourses(connection);
-      await seedJan15LaunchBatches(connection);
-    }
-
 const BASIC_IT_TITLE = "Basic IT & Computer Courses";
 const JAN15_START_DATE = "2027-01-15";
 const JAN15_START_TIME = "16:00:00";
@@ -290,6 +244,52 @@ async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise
 
   await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
+
+async function prepareDatabase(): Promise<void> {
+  const connection = await getPool().getConnection();
+  try {
+    const statements = schemaSql
+      .replace(/^\s*--.*$/gm, "")
+      .split(/;\s*(?:\r?\n|$)/)
+      .map((s) => s.trim())
+      .filter((s) => s.startsWith("CREATE TABLE"));
+    for (const statement of statements) await connection.query(statement);
+
+    const [rows] = await connection.query<mysql.RowDataPacket[]>(
+      "SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()",
+    );
+    const existing = new Set(rows.map((r) => `${r["t"]}.${r["c"]}`.toLowerCase()));
+    for (const [table, column, definition] of ADDED_COLUMNS) {
+      if (!existing.has(`${table}.${column}`)) {
+        await connection.query(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      }
+    }
+
+    // The first version knew only three course types
+    const [stream] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM classes LIKE 'stream'");
+    if (String(stream[0]?.["Type"]).startsWith("enum")) {
+      await connection.query("ALTER TABLE classes MODIFY stream VARCHAR(40) NOT NULL DEFAULT 'Science'");
+    }
+
+    // Work of a week has no fixed date: it closes when that week of the batch ends
+    const [due] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM assignments LIKE 'due_date'");
+    if (due[0]?.["Null"] === "NO") await connection.query("ALTER TABLE assignments MODIFY due_date DATETIME NULL");
+
+    // The first version knew only links to other apps
+    const [platform] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM live_classes LIKE 'platform'");
+    if (String(platform[0]?.["Type"]).startsWith("enum")) {
+      await connection.query("ALTER TABLE live_classes MODIFY platform VARCHAR(40) NOT NULL DEFAULT 'Zoom'");
+    }
+
+    // Backfill payment_confirmed for previously approved enrollments
+    await connection.query(
+      "UPDATE batch_enrollments SET payment_confirmed = 1 WHERE status = 'approved' AND payment_confirmed = 0",
+    );
+
+    if (process.env["NODE_ENV"] !== "test") {
+      await syncAcademyCourses(connection);
+      await seedJan15LaunchBatches(connection);
+    }
 
     const email = (process.env["ADMIN_EMAIL"] || "").trim().toLowerCase();
     const password = process.env["ADMIN_PASSWORD"] || "";
