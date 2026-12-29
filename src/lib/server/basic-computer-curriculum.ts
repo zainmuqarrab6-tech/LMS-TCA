@@ -2111,3 +2111,201 @@ export const BASIC_COMPUTER_ASSIGNMENTS: CurriculumAssignment[] = [
     maxMarks: 25,
   },
 ];
+
+export interface CurriculumQuizQuestion {
+  questionText: string;
+  optionA: string;
+  optionB: string;
+  optionC: string;
+  optionD: string;
+  correctOption: "A" | "B" | "C" | "D";
+  marks: number;
+}
+
+export interface CurriculumQuiz {
+  weekNo: number;
+  title: string;
+  description: string;
+  timeLimitMinutes: number;
+  questions: CurriculumQuizQuestion[];
+}
+
+export const BASIC_COMPUTER_QUIZZES: CurriculumQuiz[] = [
+  {
+    weekNo: 2,
+    title: "Quiz 1: Introduction to Computers",
+    description: "Module 1 assessment covering Weeks 1–2 (Videos 0 to 34). 10 timed MCQs, 1 mark each.",
+    timeLimitMinutes: 15,
+    questions: [
+      { questionText: "Which part is the brain of the computer?", optionA: "Monitor", optionB: "CPU", optionC: "Keyboard", optionD: "Mouse", correctOption: "B", marks: 1 },
+      { questionText: "Input, Process, Output, and what is the fourth word?", optionA: "Printer", optionB: "Storage", optionC: "Software", optionD: "Internet", correctOption: "B", marks: 1 },
+      { questionText: "Which of these is an output device?", optionA: "Mouse", optionB: "Mic", optionC: "Speaker", optionD: "Keyboard", correctOption: "C", marks: 1 },
+      { questionText: "What is Windows?", optionA: "Hardware", optionB: "An operating system", optionC: "A printer", optionD: "A virus", correctOption: "B", marks: 1 },
+      { questionText: "What loses everything in it when the power goes off?", optionA: "RAM", optionB: "Hard disk", optionC: "USB drive", optionD: "Memory card", correctOption: "A", marks: 1 },
+      { questionText: "1 GB is about equal to:", optionA: "1000 KB", optionB: "1000 MB", optionC: "1000 TB", optionD: "10 MB", correctOption: "B", marks: 1 },
+      { questionText: "Which computer has no battery?", optionA: "Laptop", optionB: "Tablet", optionC: "Smartphone", optionD: "Desktop", correctOption: "D", marks: 1 },
+      { questionText: "Which of these is software?", optionA: "USB", optionB: "Printer", optionC: "WhatsApp", optionD: "Monitor", correctOption: "C", marks: 1 },
+      { questionText: "What does a UPS do?", optionA: "Runs the internet", optionB: "Keeps the computer on for a short time when the power goes", optionC: "Prints pages", optionD: "Removes viruses", correctOption: "B", marks: 1 },
+      { questionText: "What is the problem with using a laptop on a bed?", optionA: "The internet gets faster", optionB: "The air holes get blocked and it overheats", optionC: "The battery gets bigger", optionD: "There is no problem", correctOption: "B", marks: 1 },
+    ],
+  },
+  {
+    weekNo: 5,
+    title: "Quiz 2: Computer Operations",
+    description: "Module 2 assessment covering Weeks 3–5. 10 timed MCQs, 1 mark each.",
+    timeLimitMinutes: 15,
+    questions: [
+      { questionText: "What is the right way to turn off a computer?", optionA: "Pull out the plug", optionB: "Start > Power > Shut down", optionC: "Turn off the monitor", optionD: "Hold the CPU button for a long time", correctOption: "B", marks: 1 },
+      { questionText: "How do you open a file or a program?", optionA: "Right-click", optionB: "Double-click", optionC: "Scroll", optionD: "Drag", correctOption: "B", marks: 1 },
+      { questionText: "What is the shortcut to lock the computer?", optionA: "Windows key + L", optionB: "Ctrl + L", optionC: "Alt + F4", optionD: "Windows key + D", correctOption: "A", marks: 1 },
+      { questionText: "What is the shortcut for Copy?", optionA: "Ctrl + V", optionB: "Ctrl + X", optionC: "Ctrl + C", optionD: "Ctrl + Z", correctOption: "C", marks: 1 },
+      { questionText: "What is the shortcut to undo a mistake?", optionA: "Ctrl + Y", optionB: "Ctrl + Z", optionC: "Ctrl + S", optionD: "Ctrl + A", correctOption: "B", marks: 1 },
+      { questionText: "What do you open to close a program that is stuck?", optionA: "Paint", optionB: "Task Manager", optionC: "Calculator", optionD: "Settings", correctOption: "B", marks: 1 },
+      { questionText: "What is it called when two windows each fill half the screen?", optionA: "Snap", optionB: "Zoom", optionC: "Scroll", optionD: "Sleep", correctOption: "A", marks: 1 },
+      { questionText: "Where is the safest place to get software?", optionA: "Any free website", optionB: "The Microsoft Store or the company's own website", optionC: "A WhatsApp group", optionD: "A crack website", correctOption: "B", marks: 1 },
+      { questionText: "What should you do before you remove a USB drive?", optionA: "Format", optionB: "Eject", optionC: "Restart", optionD: "Nothing", correctOption: "B", marks: 1 },
+      { questionText: "What is the shortcut to open Settings?", optionA: "Windows key + I", optionB: "Windows key + E", optionC: "Ctrl + I", optionD: "Alt + Tab", correctOption: "A", marks: 1 },
+    ],
+  },
+  {
+    weekNo: 8,
+    title: "Quiz 3: Files and Folders Management",
+    description: "Module 3 assessment covering Weeks 6–8. 10 timed MCQs, 1 mark each.",
+    timeLimitMinutes: 15,
+    questions: [
+      { questionText: "What do we call a container that holds files?", optionA: "Folder", optionB: "Drive", optionC: "Icon", optionD: "Taskbar", correctOption: "A", marks: 1 },
+      { questionText: "What is the shortcut to open File Explorer?", optionA: "Windows key + E", optionB: "Windows key + D", optionC: "Ctrl + E", optionD: "Alt + E", correctOption: "A", marks: 1 },
+      { questionText: "What happens to a file when you cut and paste it?", optionA: "It stays in both places", optionB: "It moves to the new place", optionC: "It is deleted", optionD: "It becomes a zip", correctOption: "B", marks: 1 },
+      { questionText: "Where does a deleted file usually go?", optionA: "Downloads", optionB: "Recycle Bin", optionC: "Desktop", optionD: "Documents", correctOption: "B", marks: 1 },
+      { questionText: "What is the shortcut to select all files in a folder?", optionA: "Ctrl + A", optionB: "Ctrl + S", optionC: "Shift + A", optionD: "Alt + A", correctOption: "A", marks: 1 },
+      { questionText: "What kind of file is .pdf?", optionA: "A song", optionB: "A video", optionC: "A document (PDF)", optionD: "A program", correctOption: "C", marks: 1 },
+      { questionText: "Which file from an unknown source should you not open?", optionA: ".txt", optionB: ".jpg", optionC: ".exe", optionD: ".mp3", correctOption: "C", marks: 1 },
+      { questionText: "What is it called when many files are packed into one file?", optionA: "Zip", optionB: "Backup", optionC: "Format", optionD: "Eject", correctOption: "A", marks: 1 },
+      { questionText: "What is a backup?", optionA: "Deleting files", optionB: "A second copy of important files in another place", optionC: "Renaming a file", optionD: "Installing a program", correctOption: "B", marks: 1 },
+      { questionText: "Which key renames a file?", optionA: "F1", optionB: "F2", optionC: "F5", optionD: "F12", correctOption: "B", marks: 1 },
+    ],
+  },
+  {
+    weekNo: 11,
+    title: "Quiz 4: Basic Computer Skills",
+    description: "Module 4 assessment covering Weeks 9–11. 10 timed MCQs, 1 mark each.",
+    timeLimitMinutes: 15,
+    questions: [
+      { questionText: "What is the extension of a Word file?", optionA: ".xlsx", optionB: ".docx", optionC: ".txt", optionD: ".png", correctOption: "B", marks: 1 },
+      { questionText: "What is one box in Excel called?", optionA: "Cell", optionB: "Page", optionC: "Slide", optionD: "Tab", correctOption: "A", marks: 1 },
+      { questionText: "Which is the easy button for a total in Excel?", optionA: "Bold", optionB: "AutoSum", optionC: "Print", optionD: "Save", correctOption: "B", marks: 1 },
+      { questionText: "What is the shortcut to screenshot only part of the screen?", optionA: "Windows key + Shift + S", optionB: "Ctrl + P", optionC: "Alt + Tab", optionD: "Windows key + L", correctOption: "A", marks: 1 },
+      { questionText: "With no printer, how can you make a page?", optionA: "Microsoft Print to PDF", optionB: "Delete", optionC: "Zip", optionD: "Restart", correctOption: "A", marks: 1 },
+      { questionText: "Which of these is a strong password?", optionA: "123456", optionB: "password", optionC: "Chai3Barish!Kitab", optionD: "Your own name", correctOption: "C", marks: 1 },
+      { questionText: "Who should you tell your OTP to?", optionA: "The bank", optionB: "A friend", optionC: "Nobody", optionD: "Whoever calls you", correctOption: "C", marks: 1 },
+      { questionText: "Which button do you press in Gmail to write a new email?", optionA: "Compose", optionB: "Spam", optionC: "Delete", optionD: "Archive", correctOption: "A", marks: 1 },
+      { questionText: "What is the shortcut to open the downloads list in a browser?", optionA: "Ctrl + J", optionB: "Ctrl + D", optionC: "Ctrl + T", optionD: "Ctrl + W", correctOption: "A", marks: 1 },
+      { questionText: "Where is the free antivirus in Windows?", optionA: "Paint", optionB: "Windows Security", optionC: "Notepad", optionD: "Calculator", correctOption: "B", marks: 1 },
+    ],
+  },
+];
+
+export interface CurriculumResource {
+  weekNo: number;
+  title: string;
+  category: "notes" | "slides" | "practice" | "guide";
+  description: string;
+  fileUrl: string;
+  fileType: string;
+  sortOrder: number;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+export const BASIC_COMPUTER_RESOURCES: CurriculumResource[] = [
+  ...BASIC_COMPUTER_WEEKS.map((w) => ({
+    weekNo: w.weekNo,
+    title: `Week ${w.weekNo} Student Notes`,
+    category: "notes" as const,
+    description: `Key points, daily practice tasks, and weekly assignment guide for Week ${w.weekNo}: ${w.title}.`,
+    fileUrl: `/course-materials/basic-computer/notes/Week-${pad2(w.weekNo)}-Notes.pdf`,
+    fileType: "PDF",
+    sortOrder: w.weekNo * 10 + 1,
+  })),
+  ...BASIC_COMPUTER_WEEKS.map((w) => ({
+    weekNo: w.weekNo,
+    title: `Week ${w.weekNo} Lecture Slides`,
+    category: "slides" as const,
+    description: `Complete visual presentation slides for Week ${w.weekNo}: ${w.title}.`,
+    fileUrl: `/course-materials/basic-computer/slides/Week-${pad2(w.weekNo)}-Slides.pdf`,
+    fileType: "PDF",
+    sortOrder: w.weekNo * 10 + 2,
+  })),
+  {
+    weekNo: 5,
+    title: "Keyboard Shortcuts Sheet",
+    category: "practice",
+    description: "Printable quick-reference sheet of essential Windows, File Explorer, editing, and browser keyboard shortcuts.",
+    fileUrl: "/course-materials/basic-computer/practice/Keyboard-Shortcuts-Sheet.pdf",
+    fileType: "PDF",
+    sortOrder: 53,
+  },
+  {
+    weekNo: 7,
+    title: "Messy Folder Practice Pack (20 Mixed Files)",
+    category: "practice",
+    description: "Download, extract, take a BEFORE photo, organize into Pictures, Documents, Music, and Videos, then upload your AFTER photo for Assignment 7.",
+    fileUrl: "/course-materials/basic-computer/practice/Messy-Folder.zip",
+    fileType: "ZIP",
+    sortOrder: 73,
+  },
+];
+
+export interface CurriculumAnnouncement {
+  title: string;
+  body: string;
+  isPinned: boolean;
+}
+
+export const BASIC_COMPUTER_ANNOUNCEMENTS: CurriculumAnnouncement[] = [
+  {
+    title: "Welcome to Basic Computer Course — Batch 1 (Weekly Schedule & Routine)",
+    isPinned: true,
+    body: [
+      "Assalam o Alaikum and welcome to Basic Computer Course (Batch 1) at The Century Academy!",
+      "",
+      "How this 12-week course works:",
+      "• 202 short, focused videos (3 to 6 minutes each) — one topic per video so you can learn easily even on your phone.",
+      "• Monday to Thursday: New daily videos open on lms.thecenturyacademy.com. Give just 20 minutes a day and practice along.",
+      "• Friday: Revision/practice video and weekly assignment briefing.",
+      "• By Sunday, 12 midnight: Upload your weekly assignment inside the Assignments section (Weeks 2, 5, 8 & 11 also include a timed 10-question module quiz).",
+      "• Saturday: Live Q&A session (check Live Classes for timings).",
+      "",
+      "If you get stuck anywhere, post your question in the Discussion section right below any video lecture or contact WhatsApp +92 313 8272600.",
+    ].join("\n"),
+  },
+  {
+    title: "Grading, Weekly Deadlines & Official Certificate Rules",
+    isPinned: true,
+    body: [
+      "Course Grading Breakdown (100 Marks Total):",
+      "• 11 Weekly Assignments (5 marks each) = 55 marks",
+      "• 4 Timed Module Quizzes (Weeks 2, 5, 8 & 11 — 10 MCQs, 5 marks each) = 20 marks",
+      "• Final Project: Mera Computer Portfolio (Week 12) = 25 marks",
+      "",
+      "Passing Score & Official Certificate Requirements:",
+      "• Pass mark: 60 / 100",
+      "• Certificate criteria: Complete at least 90% of video lectures, attempt all 4 quizzes, and submit the Final Project.",
+      "• Note for Weeks 1–8: Submit clear mobile photos of your work (computer screenshots are taught in Week 9).",
+      "• Once verified by The Century Academy, your signed Course Completion Certificate unlocks inside your Certificates tab for PNG/PDF download.",
+    ].join("\n"),
+  },
+  {
+    title: "Weekly PDF Notes, Slides & Practice Files Available in Resources",
+    isPinned: false,
+    body: [
+      "All student study materials for your unlocked weeks are ready inside the Resources section of your LMS:",
+      "• Weekly Student Notes (PDF) — key points, daily tasks, and assignment instructions.",
+      "• Weekly Lecture Slides (PDF) — visual slides matching every video.",
+      "• Week 5 Practice File: Printable Keyboard Shortcuts Sheet (PDF).",
+      "• Week 7 Practice File: Messy Folder Practice Pack (ZIP with 20 mixed files for Assignment 7).",
+      "",
+      "Tip: Each week's PDF notes also appear right below every video lecture for quick preview.",
+    ].join("\n"),
+  },
+];

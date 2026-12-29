@@ -127,6 +127,29 @@ export interface SubjectItem {
   opensAt?: string | null;
 }
 
+export type ResourceCategory = "notes" | "slides" | "practice" | "guide";
+
+export interface CourseResourceItem {
+  id: number;
+  subjectId: number;
+  subjectName: string;
+  classId: number;
+  className: string;
+  weekId: number | null;
+  weekNo: number | null;
+  weekTitle: string | null;
+  title: string;
+  category: ResourceCategory;
+  description: string | null;
+  /** Null when the resource belongs to a future locked week for a student/parent. */
+  fileUrl: string | null;
+  fileType: string;
+  open: boolean;
+  opensAt: string | null;
+  sortOrder: number;
+  createdAt: string;
+}
+
 /** One week of a course: its module and what belongs to it. */
 export interface CourseWeek {
   /** Null: things that belong to no week and are open from the start. */

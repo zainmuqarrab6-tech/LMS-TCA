@@ -66,6 +66,9 @@ export function toNotesPreviewUrl(rawUrl: string | null | undefined): string | n
   if (!rawUrl) return null;
   const url = rawUrl.trim();
   if (!url) return null;
+  if (/^\/course-materials\/[A-Za-z0-9/_.-]+$/.test(url) && !url.includes("..")) {
+    return url;
+  }
   try {
     const parsed = new URL(url);
     if (!["http:", "https:"].includes(parsed.protocol)) return null;

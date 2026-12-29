@@ -12,3 +12,4 @@ dist
 uploads/*
 !uploads/.gitkeep
 database/seed.sql
+Century-Academy-Computer-Basics-Material/

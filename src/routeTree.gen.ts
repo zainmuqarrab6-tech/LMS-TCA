@@ -25,6 +25,7 @@ import { Route as AppDoubtsRouteImport } from './routes/_app/doubts'
 import { Route as AppFeesRouteImport } from './routes/_app/fees'
 import { Route as AppLiveClassesRouteImport } from './routes/_app/live-classes'
 import { Route as AppQuizzesRouteImport } from './routes/_app/quizzes'
+import { Route as AppResourcesRouteImport } from './routes/_app/resources'
 import { Route as AppResultsRouteImport } from './routes/_app/results'
 import { Route as AppStudentsRouteImport } from './routes/_app/students'
 import { Route as AppLiveIdRouteImport } from './routes/_app/live.$id'
@@ -108,6 +109,11 @@ const AppQuizzesRoute = AppQuizzesRouteImport.update({
   path: '/quizzes',
   getParentRoute: () => AppRoute,
 } as any)
+const AppResourcesRoute = AppResourcesRouteImport.update({
+  id: '/resources',
+  path: '/resources',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppResultsRoute = AppResultsRouteImport.update({
   id: '/results',
   path: '/results',
@@ -140,6 +146,7 @@ export interface FileRoutesByFullPath {
   '/fees': typeof AppFeesRoute
   '/live-classes': typeof AppLiveClassesRoute
   '/quizzes': typeof AppQuizzesRoute
+  '/resources': typeof AppResourcesRoute
   '/results': typeof AppResultsRoute
   '/students': typeof AppStudentsRoute
   '/live/$id': typeof AppLiveIdRoute
@@ -160,6 +167,7 @@ export interface FileRoutesByTo {
   '/fees': typeof AppFeesRoute
   '/live-classes': typeof AppLiveClassesRoute
   '/quizzes': typeof AppQuizzesRoute
+  '/resources': typeof AppResourcesRoute
   '/results': typeof AppResultsRoute
   '/students': typeof AppStudentsRoute
   '/live/$id': typeof AppLiveIdRoute
@@ -182,6 +190,7 @@ export interface FileRoutesById {
   '/_app/fees': typeof AppFeesRoute
   '/_app/live-classes': typeof AppLiveClassesRoute
   '/_app/quizzes': typeof AppQuizzesRoute
+  '/_app/resources': typeof AppResourcesRoute
   '/_app/results': typeof AppResultsRoute
   '/_app/students': typeof AppStudentsRoute
   '/_app/live/$id': typeof AppLiveIdRoute
@@ -204,6 +213,7 @@ export interface FileRouteTypes {
     | '/fees'
     | '/live-classes'
     | '/quizzes'
+    | '/resources'
     | '/results'
     | '/students'
     | '/live/$id'
@@ -224,6 +234,7 @@ export interface FileRouteTypes {
     | '/fees'
     | '/live-classes'
     | '/quizzes'
+    | '/resources'
     | '/results'
     | '/students'
     | '/live/$id'
@@ -245,6 +256,7 @@ export interface FileRouteTypes {
     | '/_app/fees'
     | '/_app/live-classes'
     | '/_app/quizzes'
+    | '/_app/resources'
     | '/_app/results'
     | '/_app/students'
     | '/_app/live/$id'
@@ -371,6 +383,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppQuizzesRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/resources': {
+      id: '/_app/resources'
+      path: '/resources'
+      fullPath: '/resources'
+      preLoaderRoute: typeof AppResourcesRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/results': {
       id: '/_app/results'
       path: '/results'
@@ -408,6 +427,7 @@ interface AppRouteChildren {
   AppFeesRoute: typeof AppFeesRoute
   AppLiveClassesRoute: typeof AppLiveClassesRoute
   AppQuizzesRoute: typeof AppQuizzesRoute
+  AppResourcesRoute: typeof AppResourcesRoute
   AppResultsRoute: typeof AppResultsRoute
   AppStudentsRoute: typeof AppStudentsRoute
   AppLiveIdRoute: typeof AppLiveIdRoute
@@ -426,6 +446,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppFeesRoute: AppFeesRoute,
   AppLiveClassesRoute: AppLiveClassesRoute,
   AppQuizzesRoute: AppQuizzesRoute,
+  AppResourcesRoute: AppResourcesRoute,
   AppResultsRoute: AppResultsRoute,
   AppStudentsRoute: AppStudentsRoute,
   AppLiveIdRoute: AppLiveIdRoute,

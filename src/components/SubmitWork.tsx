@@ -49,11 +49,11 @@ export function SubmitWork({
       <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-slate-50 px-4 py-2 text-sm font-semibold text-academy-navy focus-within:border-academy-royal">
         <Upload className="size-4 shrink-0 text-academy-blue" />
         <span className="min-w-0 break-all">
-          {file?.name ?? (submission?.submissionFileName ? `Sent: ${submission.submissionFileName}` : "Choose a file or photo (at most 4 MB)")}
+          {file?.name ?? (submission?.submissionFileName ? `Sent: ${submission.submissionFileName}` : "Choose a file, ZIP or photo (at most 4 MB)")}
         </span>
         <input
           type="file"
-          accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,image/*"
+          accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,image/*"
           className="sr-only"
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
         />

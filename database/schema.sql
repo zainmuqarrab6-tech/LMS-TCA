@@ -395,4 +395,22 @@ CREATE TABLE IF NOT EXISTS certificates (
   CONSTRAINT fk_cert_issuer FOREIGN KEY (issued_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS course_resources (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  subject_id INT NOT NULL,
+  week_id INT NULL,
+  title VARCHAR(200) NOT NULL,
+  category ENUM('notes', 'slides', 'practice', 'guide') NOT NULL DEFAULT 'notes',
+  description TEXT NULL,
+  file_url VARCHAR(500) NOT NULL,
+  file_type VARCHAR(40) NOT NULL DEFAULT 'PDF',
+  sort_order INT NOT NULL DEFAULT 1,
+  created_by INT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_cr_subject FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_cr_week FOREIGN KEY (week_id) REFERENCES course_weeks(id) ON DELETE SET NULL,
+  CONSTRAINT fk_cr_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_cr_subject_week (subject_id, week_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

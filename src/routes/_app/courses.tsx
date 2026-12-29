@@ -10,6 +10,7 @@ import {
   ClipboardList,
   ExternalLink,
   FileText,
+  FolderOpen,
   Link2,
   Lock,
   Pencil,
@@ -41,7 +42,11 @@ function CoursesPage() {
 
   return (
     <div className="space-y-6">
-      <PageTitle title="Courses & Lectures" note="A new week opens every 7 days from the start of your batch." />
+      <PageTitle title="Courses & Lectures" note="A new week opens every 7 days from the start of your batch.">
+        <Link to="/resources" className={plainBtn}>
+          <FolderOpen className="size-4 text-academy-gold" /> Resources (Notes, Slides &amp; Practice)
+        </Link>
+      </PageTitle>
       {!subject ? (
         <div className="lms-card space-y-4 p-6 text-center">
           <ListState

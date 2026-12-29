@@ -2,8 +2,11 @@ import mysql from "mysql2/promise";
 import { hashPassword } from "./password";
 import { ACADEMY_COURSES, REMOVED_SCHOOL_CLASSES } from "../academy-courses";
 import {
+  BASIC_COMPUTER_ANNOUNCEMENTS,
   BASIC_COMPUTER_ASSIGNMENTS,
   BASIC_COMPUTER_LESSONS,
+  BASIC_COMPUTER_QUIZZES,
+  BASIC_COMPUTER_RESOURCES,
   BASIC_COMPUTER_WEEKS,
 } from "./basic-computer-curriculum";
 import schemaSql from "../../../database/schema.sql?raw";
@@ -414,6 +417,144 @@ async function seedBasicComputerCurriculum(connection: mysql.PoolConnection): Pr
   await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
 
+/** One-time seed: Resources (notes/slides/practice), 4 quizzes (40 MCQs), lesson notes links, assignment attachments & 3 announcements. */
+async function seedBasicComputerMaterials(connection: mysql.PoolConnection): Promise<void> {
+  const migrationName = "seed_basic_computer_materials_v1";
+  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
+    [migrationName],
+  );
+  if (applied.length > 0) return;
+
+  const [subjectRows] = await connection.execute<mysql.RowDataPacket[]>(
+    `SELECT s.id, s.class_id, s.teacher_id
+     FROM subjects s
+     JOIN classes c ON c.id = s.class_id
+     WHERE LOWER(c.name) = LOWER(?)
+     ORDER BY s.id ASC
+     LIMIT 1`,
+    [BASIC_IT_TITLE],
+  );
+  const subject = subjectRows[0];
+  if (!subject) return;
+
+  const subjectId = Number(subject["id"]);
+  const classId = Number(subject["class_id"]);
+  let staffId = subject["teacher_id"] ? Number(subject["teacher_id"]) : 0;
+  if (!staffId) {
+    const [staffRows] = await connection.execute<mysql.RowDataPacket[]>(
+      "SELECT id FROM users WHERE role IN ('admin', 'teacher') ORDER BY FIELD(role, 'admin', 'teacher'), id ASC LIMIT 1",
+    );
+    staffId = Number(staffRows[0]?.["id"] ?? 0);
+  }
+
+  const [batchRows] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT id FROM batches WHERE class_id = ? ORDER BY is_active DESC, id ASC LIMIT 1",
+    [classId],
+  );
+  const batchId = batchRows[0] ? Number(batchRows[0]["id"]) : null;
+
+  const [weekRows] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT id, week_no FROM course_weeks WHERE subject_id = ?",
+    [subjectId],
+  );
+  const weekIdByNo = new Map<number, number>();
+  for (const r of weekRows) {
+    weekIdByNo.set(Number(r["week_no"]), Number(r["id"]));
+  }
+
+  // 1. Seed 26 course_resources (12 notes PDFs + 12 slides PDFs + 2 practice files)
+  const [existingRes] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT title FROM course_resources WHERE subject_id = ?",
+    [subjectId],
+  );
+  const resTitles = new Set(existingRes.map((r) => String(r["title"]).trim().toLowerCase()));
+  for (const res of BASIC_COMPUTER_RESOURCES) {
+    if (resTitles.has(res.title.trim().toLowerCase())) continue;
+    await connection.execute(
+      `INSERT INTO course_resources (subject_id, week_id, title, category, description, file_url, file_type, sort_order, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        subjectId,
+        weekIdByNo.get(res.weekNo) ?? null,
+        res.title,
+        res.category,
+        res.description,
+        res.fileUrl,
+        res.fileType,
+        res.sortOrder,
+        staffId || null,
+      ],
+    );
+  }
+
+  // 2. Backfill weekly student notes PDF onto every lecture missing notes_url
+  for (let weekNo = 1; weekNo <= 12; weekNo++) {
+    const weekId = weekIdByNo.get(weekNo);
+    if (!weekId) continue;
+    const notesUrl = `/course-materials/basic-computer/notes/Week-${String(weekNo).padStart(2, "0")}-Notes.pdf`;
+    await connection.execute(
+      `UPDATE lessons SET notes_url = ?
+       WHERE subject_id = ? AND week_id = ? AND (notes_url IS NULL OR TRIM(notes_url) = '')`,
+      [notesUrl, subjectId, weekId],
+    );
+  }
+
+  // 3. Backfill practice attachments on Assignment 5 and Assignment 7
+  await connection.execute(
+    `UPDATE assignments SET attachment_url = ?
+     WHERE subject_id = ? AND title LIKE 'Assignment 5:%' AND (attachment_url IS NULL OR TRIM(attachment_url) = '')`,
+    ["/course-materials/basic-computer/practice/Keyboard-Shortcuts-Sheet.pdf", subjectId],
+  );
+  await connection.execute(
+    `UPDATE assignments SET attachment_url = ?
+     WHERE subject_id = ? AND title LIKE 'Assignment 7:%' AND (attachment_url IS NULL OR TRIM(attachment_url) = '')`,
+    ["/course-materials/basic-computer/practice/Messy-Folder.zip", subjectId],
+  );
+
+  // 4. Seed all 4 quizzes + 40 MCQ questions
+  if (staffId > 0) {
+    const [existingQuizzes] = await connection.execute<mysql.RowDataPacket[]>(
+      "SELECT title FROM quizzes WHERE subject_id = ?",
+      [subjectId],
+    );
+    const quizTitles = new Set(existingQuizzes.map((r) => String(r["title"]).trim().toLowerCase()));
+    for (const q of BASIC_COMPUTER_QUIZZES) {
+      if (quizTitles.has(q.title.trim().toLowerCase())) continue;
+      const [inserted] = await connection.execute(
+        `INSERT INTO quizzes (subject_id, week_id, teacher_id, title, description, time_limit_minutes, is_published)
+         VALUES (?, ?, ?, ?, ?, ?, 1)`,
+        [subjectId, weekIdByNo.get(q.weekNo) ?? null, staffId, q.title, q.description, q.timeLimitMinutes],
+      );
+      const quizId = Number((inserted as mysql.ResultSetHeader).insertId);
+      for (const item of q.questions) {
+        await connection.execute(
+          `INSERT INTO quiz_questions (quiz_id, question_text, option_a, option_b, option_c, option_d, correct_option, marks)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [quizId, item.questionText, item.optionA, item.optionB, item.optionC, item.optionD, item.correctOption, item.marks],
+        );
+      }
+    }
+
+    // 5. Seed 3 starter course announcements scoped strictly to Basic Computer Course Batch 1
+    const [existingAnn] = await connection.execute<mysql.RowDataPacket[]>(
+      "SELECT title FROM announcements WHERE class_id = ?",
+      [classId],
+    );
+    const annTitles = new Set(existingAnn.map((r) => String(r["title"]).trim().toLowerCase()));
+    for (const a of BASIC_COMPUTER_ANNOUNCEMENTS) {
+      if (annTitles.has(a.title.trim().toLowerCase())) continue;
+      await connection.execute(
+        `INSERT INTO announcements (title, body, audience, class_id, batch_id, is_pinned, author_id)
+         VALUES (?, ?, 'class', ?, ?, ?, ?)`,
+        [a.title, a.body, classId, batchId, a.isPinned ? 1 : 0, staffId],
+      );
+    }
+  }
+
+  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
+}
+
 async function prepareDatabase(): Promise<void> {
   const connection = await getPool().getConnection();
   try {
@@ -497,6 +638,7 @@ async function prepareDatabase(): Promise<void> {
 
     if (process.env["NODE_ENV"] !== "test") {
       await seedBasicComputerCurriculum(connection);
+      await seedBasicComputerMaterials(connection);
     }
   } finally {
     connection.release();

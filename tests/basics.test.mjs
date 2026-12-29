@@ -36,15 +36,20 @@ test("only real dates, times and numbers pass", () => {
 
 test("links that would run code are refused", () => {
   assert.equal(input.webLink("zoom.us/j/1", "Link"), "https://zoom.us/j/1");
-  for (const bad of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "file:///c:/x", "hello"]) {
+  for (const bad of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "file:///c:/x", "hello", "/course-materials/../secret"]) {
     assert.throws(() => input.webLink(bad, "Link"), bad);
   }
+  assert.equal(input.webLink("/course-materials/basic-computer/notes/Week-01-Notes.pdf", "Link"), "/course-materials/basic-computer/notes/Week-01-Notes.pdf");
+  assert.equal(toNotesPreviewUrl("/course-materials/basic-computer/notes/Week-01-Notes.pdf"), "/course-materials/basic-computer/notes/Week-01-Notes.pdf");
+  assert.equal(toNotesPreviewUrl("/course-materials/../secret"), null);
   assert.equal(toNotesPreviewUrl("javascript:alert(1)"), null);
 });
 
 test("files: known types, true size, type taken from the name", () => {
   const data = (bytes, type = "text/html") => `data:${type};base64,${Buffer.alloc(bytes, 1).toString("base64")}`;
   assert.ok(input.file("a.PDF", data(10)).data.startsWith("data:application/pdf;base64,"));
+  assert.ok(input.file("portfolio.zip", data(10)).data.startsWith("data:application/zip;base64,"));
+  assert.ok(input.file("sheet.xlsx", data(10)).data.startsWith("data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,"));
   assert.equal(input.file("x.png", data(4 * 1024 * 1024)).mime, "image/png");
   assert.throws(() => input.file("x.png", data(4 * 1024 * 1024 + 10)), /too large/);
   assert.throws(() => input.file("x.html", data(10)), /not allowed/);

@@ -81,6 +81,10 @@ export function password(value: unknown): string {
 export function webLink(value: unknown, label: string): string | null {
   let s = String(value ?? "").trim();
   if (!s) return null;
+  if (/^\/course-materials\/[A-Za-z0-9/_.-]+$/.test(s) && !s.includes("..")) {
+    if (s.length > 500) fail(`${label} is too long.`);
+    return s;
+  }
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = `https://${s}`;
   let url: URL;
   try {
@@ -99,8 +103,11 @@ const FILE_TYPES: Record<string, string> = {
   pdf: "application/pdf",
   doc: "application/msword",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   ppt: "application/vnd.ms-powerpoint",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  zip: "application/zip",
   txt: "text/plain",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -122,7 +129,7 @@ export function file(name: unknown, dataUrl: unknown): UploadedFile | null {
   if (!dataUrl) return null;
   const cleanName = text(name, "the file name", 255).replace(/[\\/\r\n]/g, "_");
   const mime = FILE_TYPES[cleanName.split(".").pop()!.toLowerCase()];
-  if (!mime) return fail("This file type is not allowed. Use PDF, Word, PowerPoint, text or a photo.");
+  if (!mime) return fail("This file type is not allowed. Use PDF, Word, Excel, PowerPoint, ZIP, text or a photo.");
   const match = /^data:[^,]*;base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(dataUrl));
   if (!match) return fail("The file could not be read. Please choose it again.");
   if ((match[1]!.length * 3) / 4 > MAX_FILE_BYTES + 2) fail("The file is too large. The limit is 4 MB.");

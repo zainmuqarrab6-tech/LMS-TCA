@@ -75,6 +75,27 @@ function AnnouncementsPage() {
   );
 }
 
+const QUICK_TEMPLATES = [
+  {
+    label: "Course Start Welcome",
+    title: "Welcome to Basic Computer Course — First Video Opens Today!",
+    body: "Assalam o Alaikum! Welcome to the Basic Computer Course at The Century Academy. Sign in at lms.thecenturyacademy.com with your account. The first video opens today at 7 pm and is only 4 minutes long. Give 20 minutes a day, and in three months the computer will be your friend. If you have any question, ask here.",
+    pinned: true,
+  },
+  {
+    label: "Weekly Star Students (Monday)",
+    title: "This Week's Star Students — Great Work!",
+    body: "This week's Star Students: [Name 1], [Name 2], [Name 3]. All of them submitted Assignment [Number] on time. Well done! This week we will learn [Topic]. Keep up the great effort!",
+    pinned: false,
+  },
+  {
+    label: "Missing Student Reminder (3 Days)",
+    title: "We Miss You — Your Next 4-Minute Video Is Waiting!",
+    body: "Assalam o Alaikum [Name]! Your videos have been waiting for three days. Is everything all right? The next video is only 4 minutes long. If something is difficult, tell us in the Discussion section or on WhatsApp and we will solve it together.",
+    pinned: false,
+  },
+];
+
 function PostForm() {
   const queryClient = useQueryClient();
   const [title, setTitle] = useState("");
@@ -95,6 +116,18 @@ function PostForm() {
     enabled: audience === "class" && Boolean(classId),
   });
   const classBatches = (batches.data ?? []).filter((b) => String(b.classId) === classId);
+
+  function applyTemplate(tpl: (typeof QUICK_TEMPLATES)[number]) {
+    setTitle(tpl.title);
+    setBody(tpl.body);
+    setAudience("class");
+    setIsPinned(tpl.pinned);
+    const basicCourse = classes.data?.find((c) => c.name.toLowerCase().includes("basic computer"));
+    if (basicCourse && !classId) {
+      setClassId(String(basicCourse.id));
+    }
+  }
+
   return (
     <form
       className="lms-card space-y-4 p-4"
@@ -126,6 +159,19 @@ function PostForm() {
         setBusy(false);
       }}
     >
+      <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
+        <span className="text-xs font-bold text-academy-navy">Quick Course Templates:</span>
+        {QUICK_TEMPLATES.map((tpl) => (
+          <button
+            key={tpl.label}
+            type="button"
+            onClick={() => applyTemplate(tpl)}
+            className="min-h-8 cursor-pointer rounded-lg border border-academy-royal/30 bg-blue-50/70 px-2.5 text-xs font-semibold text-academy-royal hover:bg-blue-100"
+          >
+            {tpl.label}
+          </button>
+        ))}
+      </div>
       <div className="grid gap-4 sm:grid-cols-3">
         <Field label="Title" className={audience === "class" ? "" : "sm:col-span-2"}>
           <input required maxLength={200} className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} />
