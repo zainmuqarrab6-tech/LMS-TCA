@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock, Lock, Pencil, Plus, Upload } from "lucide-react";
+import { PaymentAccountsCard, enabledPaymentMethods } from "@/components/PaymentAccountsCard";
 import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
   getBatchEnrollmentsAdminFn,
   getBatchesFn,
   getPaymentProofFn,
+  getPaymentSettingsFn,
   requestBatchEnrollmentFn,
   reviewBatchEnrollmentFn,
   saveBatchFn,
@@ -126,7 +128,10 @@ function BatchesPage() {
                     </span>
                   </div>
                   <h3 className="break-words font-display text-lg font-bold text-academy-navy">{b.title}</h3>
-                  <p className="text-xs font-medium text-muted-foreground">{b.className}</p>
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {b.className}
+                    {b.teacherName ? ` • Teacher: ${b.teacherName}` : ""}
+                  </p>
                   {mine?.applicationNo && (
                     <p className="text-[11px] font-mono font-semibold text-slate-600">
                       App No: {mine.applicationNo}
@@ -262,7 +267,17 @@ const needsPayment = (b: BatchItem) =>
 
 function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const [method, setMethod] = useState("JazzCash");
+  const paymentSettings = useQuery({
+    queryKey: ["payment-settings"],
+    queryFn: () => getPaymentSettingsFn(),
+  });
+  const allowedMethods = enabledPaymentMethods(paymentSettings.data);
+  const [method, setMethod] = useState<string>("JazzCash");
+  useEffect(() => {
+    if (!allowedMethods.includes(method as "JazzCash" | "EasyPaisa" | "Bank Transfer")) {
+      setMethod(allowedMethods[0]!);
+    }
+  }, [allowedMethods, method]);
   const [reference, setReference] = useState("");
   const [proof, setProof] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -297,19 +312,21 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
         <p className="text-sm">
           Fee: <strong>{formatCurrencyPKR(batch.feeAmount)}</strong>
         </p>
-        {batch.paymentInstructions && (
-          <p className="whitespace-pre-line break-words rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
-            {batch.paymentInstructions}
-          </p>
-        )}
+        <PaymentAccountsCard
+          settings={paymentSettings.data}
+          selectedMethod={method}
+          extraInstructions={batch.paymentInstructions}
+        />
         <p className="text-xs text-muted-foreground">
           Paying cash at the campus office? Close this window — our office will confirm your payment and unlock your batch.
         </p>
         <Field label="How did you pay?">
           <select className={inputCls} value={method} onChange={(e) => setMethod(e.target.value)}>
-            <option value="JazzCash">JazzCash</option>
-            <option value="EasyPaisa">EasyPaisa</option>
-            <option value="Bank Transfer">Bank Transfer</option>
+            {allowedMethods.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
           </select>
         </Field>
         <Field label="Transaction ID / Reference Number">
@@ -569,8 +586,10 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
     endDate: batch?.endDate ?? sessionEnd(initialStart, 3),
     description: batch?.description ?? "",
     paymentInstructions: batch?.paymentInstructions ?? "",
+    isActive: batch ? batch.isActive : true,
   });
-  const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
+  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
+    setForm((f) => ({ ...f, [key]: value }));
   const [busy, setBusy] = useState(false);
   const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
   return (
@@ -580,7 +599,16 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
         e.preventDefault();
         setBusy(true);
         const ok = await save(
-          () => saveBatchFn({ data: { ...form, id: batch?.id, classId: Number(form.classId), feeAmount: Number(form.feeAmount) } }),
+          () =>
+            saveBatchFn({
+              data: {
+                ...form,
+                id: batch?.id,
+                classId: Number(form.classId),
+                feeAmount: Number(form.feeAmount),
+                isActive: form.isActive,
+              },
+            }),
           batch ? "Batch saved." : "Batch published.",
           "The batch could not be saved.",
         );
@@ -632,16 +660,24 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
       <Field label="Start time">
         <input required type="time" className={inputCls} value={form.startTime} onChange={(e) => set("startTime", e.target.value)} />
       </Field>
-      <Field label="Where should students send the fee?" className="sm:col-span-2">
+      <Field label="Extra payment note for this batch (optional)" className="sm:col-span-2">
         <textarea
           rows={2}
-          required={Number(form.feeAmount) > 0}
-          placeholder="JazzCash / EasyPaisa or bank account number and the account title"
+          placeholder="Optional batch-specific note — students automatically see your Admin Payment Accounts (JazzCash / EasyPaisa / Bank)"
           className={areaCls}
           value={form.paymentInstructions}
           onChange={(e) => set("paymentInstructions", e.target.value)}
         />
       </Field>
+      <label className="flex min-h-10 cursor-pointer items-center gap-2.5 text-sm font-semibold text-academy-navy sm:col-span-2">
+        <input
+          type="checkbox"
+          className="size-4 shrink-0"
+          checked={form.isActive}
+          onChange={(e) => set("isActive", e.target.checked)}
+        />
+        Open for Enrollment (uncheck to keep as Coming Soon)
+      </label>
       <p className="text-xs text-muted-foreground sm:col-span-2">
         Week 1 opens at the start date and time, then one more week every 7 days. If there is a fee, the batch and all
         its course content stay strictly locked until you confirm the payment.

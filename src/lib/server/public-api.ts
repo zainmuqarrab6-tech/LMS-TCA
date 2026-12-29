@@ -5,6 +5,7 @@ import { NOT_PAID } from "../types";
 import { hashPassword } from "./password";
 import { dbExec, dbQuery, transaction } from "./db";
 import { countOnce, tooOften } from "./limits";
+import { formatPaymentInstructions, getPaymentSettings } from "./payment-settings";
 
 const ALLOWED_ORIGINS = new Set([
   "https://thecenturyacademy.com",
@@ -53,7 +54,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
 
   try {
     if (path === "/api/public/catalog" && request.method === "GET") {
-      const [classRows, batchRows, comingSoonRows] = await Promise.all([
+      const [classRows, batchRows, comingSoonRows, paymentSettings] = await Promise.all([
         dbQuery<{ id: number; name: string; stream: string; session_year: string }>(
           "SELECT id, name, stream, session_year FROM classes ORDER BY stream ASC, name ASC",
         ),
@@ -63,6 +64,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           class_id: number;
           class_name: string;
           stream: string;
+          teacher_name: string | null;
           fee_amount: string;
           start_date: string;
           start_time: string;
@@ -71,7 +73,11 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           description: string | null;
           payment_instructions: string | null;
         }>(
-          `SELECT b.id, b.title, b.class_id, c.name AS class_name, c.stream, b.fee_amount,
+          `SELECT b.id, b.title, b.class_id, c.name AS class_name, c.stream,
+                  (SELECT u2.name FROM subjects s2 JOIN users u2 ON u2.id = s2.teacher_id
+                   WHERE s2.class_id = b.class_id AND s2.teacher_id IS NOT NULL
+                   ORDER BY s2.id ASC LIMIT 1) AS teacher_name,
+                  b.fee_amount,
                   b.start_date, b.start_time, TIMESTAMP(b.start_date, b.start_time) AS starts_at,
                   b.end_date, b.description, b.payment_instructions
            FROM batches b JOIN classes c ON c.id = b.class_id
@@ -84,7 +90,10 @@ export async function handlePublicApi(request: Request): Promise<Response> {
            WHERE NOT EXISTS (SELECT 1 FROM batches b WHERE b.class_id = c.id AND ${OPEN_FOR_NEW})
            ORDER BY c.stream ASC, c.name ASC`,
         ),
+        getPaymentSettings(),
       ]);
+
+      const defaultInstructions = formatPaymentInstructions(paymentSettings);
 
       return jsonResponse(request, {
         ok: true,
@@ -107,19 +116,21 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           classId: b.class_id,
           className: b.class_name,
           stream: b.stream,
+          teacherName: b.teacher_name,
           feeAmount: Number(b.fee_amount),
           startDate: b.start_date,
           startTime: b.start_time.slice(0, 5),
           startsAt: b.starts_at,
           endDate: b.end_date,
           description: b.description,
-          paymentInstructions: b.payment_instructions,
+          paymentInstructions: b.payment_instructions || defaultInstructions,
         })),
         comingSoonCourses: comingSoonRows.map((c) => ({
           id: c.id,
           name: c.name,
           stream: c.stream,
         })),
+        paymentSettings,
       });
     }
 

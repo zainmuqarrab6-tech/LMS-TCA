@@ -113,7 +113,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
         `SELECT COUNT(*) AS cnt FROM users u WHERE u.role = 'student' AND u.is_active = 1
            AND (u.class_id IN (${marks(classes)}) OR u.id IN (
              SELECT be.student_id FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
-             WHERE be.status = 'approved' AND b.class_id IN (${marks(classes)})))`,
+             WHERE be.status = 'approved' AND be.payment_confirmed = 1 AND b.class_id IN (${marks(classes)})))`,
         [...classes, ...classes],
       );
     }
@@ -267,8 +267,27 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
     unpaidFeeTotal = Number(fee?.due ?? 0);
   }
 
+  let adminStats: {
+    pendingEnrollments: number;
+    openBatches: number;
+    comingSoonBatches: number;
+    totalCourses: number;
+    totalTeachers: number;
+  } | null = null;
+  if (user.role === "admin") {
+    const [pendingEnrollments, openBatches, comingSoonBatches, totalCourses, totalTeachers] = await Promise.all([
+      count("SELECT COUNT(*) AS cnt FROM batch_enrollments WHERE status = 'pending'"),
+      count("SELECT COUNT(*) AS cnt FROM batches WHERE is_active = 1 AND (end_date IS NULL OR end_date >= CURDATE())"),
+      count("SELECT COUNT(*) AS cnt FROM batches WHERE is_active = 0"),
+      count("SELECT COUNT(*) AS cnt FROM classes"),
+      count("SELECT COUNT(*) AS cnt FROM users WHERE role = 'teacher' AND is_active = 1"),
+    ]);
+    adminStats = { pendingEnrollments, openBatches, comingSoonBatches, totalCourses, totalTeachers };
+  }
+
   return {
     stats: { subjects, totalStudents, pendingAssignments, openDoubts, attendancePercent, unpaidFeeTotal },
+    adminStats,
     enrollments,
     announcements: announcements.map((a) => ({
       id: a.id,

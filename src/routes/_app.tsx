@@ -62,7 +62,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/fees", label: "Fee Status", icon: Receipt, schoolRecord: true, roles: ["admin", "student", "parent"] },
   { to: "/announcements", label: "Announcements", icon: Megaphone },
   { to: "/doubts", label: "Questions", icon: MessageSquare },
-  { to: "/students", label: "Students", icon: Users, roles: ["admin"] },
+  { to: "/students", label: "Students", icon: Users, roles: ["admin", "teacher"] },
   { to: "/admin", label: "Admin Setup", icon: Settings, roles: ["admin"] },
 ];
 
@@ -151,7 +151,7 @@ function AppShellLayout() {
                 )}
               >
                 <Icon className={cn("w-4 h-4 shrink-0", active ? "text-academy-gold" : "text-blue-200/80")} />
-                <span>{item.label}</span>
+                <span>{item.to === "/students" && user.role === "teacher" ? "My Students" : item.label}</span>
               </Link>
             );
           })}

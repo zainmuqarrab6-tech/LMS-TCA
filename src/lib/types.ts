@@ -29,6 +29,10 @@ export interface ClassGroup {
   /** Only for courses with exact dates. */
   startDate: string | null;
   endDate: string | null;
+  teacherId?: number | null;
+  teacherName?: string | null;
+  openBatchCount?: number;
+  totalBatchCount?: number;
   studentCount?: number;
 }
 
@@ -38,6 +42,7 @@ export interface BatchItem {
   classId: number;
   className: string;
   stream: AcademicStream;
+  teacherName?: string | null;
   feeAmount: number;
   startDate: string;
   /** "16:00" */
@@ -69,7 +74,9 @@ export interface BatchEnrollmentAdminRow {
   applicationNo: string | null;
   batchId: number;
   batchTitle: string;
+  classId: number;
   className: string;
+  teacherName: string | null;
   feeAmount: number;
   studentId: number;
   studentName: string;
@@ -373,4 +380,38 @@ export interface LessonDiscussionItem {
   status: "open" | "resolved";
   createdAt: string;
   messages: DoubtMessageItem[];
+}
+
+export interface PaymentSettings {
+  jazzcashEnabled: boolean;
+  jazzcashTitle: string | null;
+  jazzcashNumber: string | null;
+  easypaisaEnabled: boolean;
+  easypaisaTitle: string | null;
+  easypaisaNumber: string | null;
+  bankEnabled: boolean;
+  bankName: string | null;
+  bankTitle: string | null;
+  bankAccount: string | null;
+  bankIban: string | null;
+  campusNote: string | null;
+  whatsappNumber: string | null;
+}
+
+export interface TeacherStudentRow {
+  studentId: number;
+  studentName: string;
+  studentEmail: string;
+  studentPhone: string | null;
+  rollNo: string | null;
+  fatherName: string | null;
+  city: string | null;
+  classId: number;
+  className: string;
+  batchId: number;
+  batchTitle: string;
+  applicationNo: string | null;
+  status: "pending" | "approved" | "rejected";
+  paymentConfirmed: boolean;
+  createdAt: string;
 }

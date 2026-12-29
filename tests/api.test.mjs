@@ -705,3 +705,88 @@ test("video discussion: students ask, classmates and teachers answer, isolated t
   assert.equal(afterTeacher[0].messages.length, 3);
   assert.equal(afterTeacher[0].messages[2].senderRole, "teacher");
 });
+
+test("admin payment settings and automatic course-to-teacher student routing", options, async () => {
+  // Only admin can update global payment accounts (JazzCash / EasyPaisa / Bank)
+  await refuse("t1", "savePaymentSettingsFn", { jazzcashNumber: "0300-1111111" }, FORBIDDEN);
+  await refuse("s1", "savePaymentSettingsFn", { jazzcashNumber: "0300-1111111" }, FORBIDDEN);
+
+  const saved = await as("admin", "savePaymentSettingsFn", {
+    jazzcashEnabled: true,
+    jazzcashTitle: "TCA JazzCash",
+    jazzcashNumber: "0300-9998887",
+    easypaisaEnabled: false,
+    easypaisaTitle: "TCA EasyPaisa",
+    easypaisaNumber: "0345-1112223",
+    bankEnabled: true,
+    bankName: "Meezan Bank",
+    bankTitle: "The Century Academy",
+    bankAccount: "010203040506",
+    bankIban: "PK00MEZN00010203040506",
+    campusNote: "Bring slip to office",
+    whatsappNumber: "+92 313 8272600",
+  });
+  assert.equal(saved.jazzcashNumber, "0300-9998887");
+  assert.equal(saved.easypaisaEnabled, false);
+  assert.equal(saved.bankName, "Meezan Bank");
+
+  const readBack = await as("s1", "getPaymentSettingsFn");
+  assert.equal(readBack.jazzcashTitle, "TCA JazzCash");
+  assert.equal(readBack.bankAccount, "010203040506");
+
+  // Create course without teacher, then assign t1 via saveClassFn edit
+  const cId = (await as("admin", "saveClassFn", {
+    name: "UI UX Course",
+    stream: "Computer & IT",
+    startDate: "2026-01-01",
+    endDate: "2026-03-31",
+    withSubject: true,
+    createBatch: { title: "UIUX Batch 1", feeAmount: 5000, startTime: "16:00", isActive: true },
+  })).id;
+  await as("admin", "saveClassFn", {
+    id: cId,
+    name: "UI UX Course",
+    stream: "Computer & IT",
+    startDate: "2026-01-01",
+    endDate: "2026-03-31",
+    teacherId: ids.t1,
+  });
+
+  const clsRow = (await as("admin", "getClassesFn")).find((c) => c.id === cId);
+  assert.equal(clsRow.teacherId, ids.t1);
+  const batch = (await as("admin", "getBatchesFn")).find((b) => b.classId === cId);
+  assert.ok(batch);
+  assert.equal(batch.teacherName, "t1");
+
+  // Student enrolls -> automatically routed to t1 and blocked from t2
+  await as("ux1", "applyFn", {
+    batchId: batch.id,
+    name: "UX Student",
+    email: "ux1@test.pk",
+    phone: "03009990001",
+    password: PASS,
+  });
+  const req = (await as("admin", "getBatchEnrollmentsAdminFn")).find((r) => r.studentEmail === "ux1@test.pk");
+  assert.equal(req.classId, cId);
+  assert.equal(req.teacherName, "t1");
+  await as("admin", "reviewBatchEnrollmentFn", { enrollmentId: req.id, status: "approved" });
+
+  const t1Students = await as("t1", "getTeacherStudentsFn");
+  const t2Students = await as("t2", "getTeacherStudentsFn");
+  assert.ok(t1Students.some((s) => s.studentEmail === "ux1@test.pk" && s.paymentConfirmed));
+  assert.ok(!t2Students.some((s) => s.studentEmail === "ux1@test.pk"));
+
+  // Student asks a question -> t1 sees it, t2 cannot
+  const sub = (await as("t1", "getSubjectsFn")).find((s) => s.classId === cId);
+  const q = await as("ux1", "createDoubtThreadFn", {
+    subjectId: sub.id,
+    title: "Figma auto-layout help",
+    message: "How do I center items?",
+  });
+  await refuse("t2", "replyDoubtThreadFn", { threadId: q.id, message: "Not my student" }, FORBIDDEN);
+  await as("t1", "replyDoubtThreadFn", { threadId: q.id, message: "Use Align Center in Auto Layout.", resolve: true });
+  assert.equal((await as("ux1", "getDoubtThreadsFn"))[0].status, "resolved");
+
+  // Batch with enrollment cannot be deleted
+  await refuse("admin", "deleteBatchFn", { batchId: batch.id }, /already has student applications/);
+});

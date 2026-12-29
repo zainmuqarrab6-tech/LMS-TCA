@@ -70,6 +70,9 @@ function CoursesPage() {
                     {s.className === s.name ? "" : `${s.className}, `}
                     {total} {total === 1 ? "lecture" : "lectures"}
                   </span>
+                  <span className={cn("mt-0.5 block truncate text-[11px]", active ? "text-blue-200" : "text-slate-500")}>
+                    Instructor: {s.teacherName || "Not assigned yet"}
+                  </span>
                   {user.role === "student" && s.hasAccess && total > 0 && (
                     <span className={cn("mt-1 block text-xs font-semibold", active ? "text-amber-300" : "text-emerald-700")}>
                       {s.completedCount ?? 0} of {total} done

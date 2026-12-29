@@ -1,13 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
 import * as input from "./input";
 import { NOT_PAID } from "./types";
-import type { AcademicStream, BatchEnrollmentAdminRow, BatchItem } from "./types";
+import type { AcademicStream, BatchEnrollmentAdminRow, BatchItem, PaymentSettings, TeacherStudentRow } from "./types";
 import { dbExec, dbQuery, marks, transaction } from "./server/db";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { ownStudentIds } from "./server/access";
 import { hashPassword, requireRole, requireUser, setSessionCookie } from "./server/auth";
 import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo } from "./server/enrollment";
 import { countOnce, tooOften } from "./server/limits";
+import { getPaymentSettings, savePaymentSettings } from "./server/payment-settings";
 
 export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): Promise<BatchItem[]> => {
   const user = await requireUser();
@@ -33,6 +34,7 @@ export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): 
     class_id: number;
     class_name: string;
     stream: AcademicStream;
+    teacher_name: string | null;
     fee_amount: string;
     start_date: string;
     start_time: string;
@@ -44,7 +46,11 @@ export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): 
     is_active: number;
     enrolled_count: number;
   }>(
-    `SELECT b.id, b.title, b.class_id, c.name AS class_name, c.stream, b.fee_amount, b.start_date, b.start_time,
+    `SELECT b.id, b.title, b.class_id, c.name AS class_name, c.stream,
+            (SELECT u2.name FROM subjects s2 JOIN users u2 ON u2.id = s2.teacher_id
+             WHERE s2.class_id = b.class_id AND s2.teacher_id IS NOT NULL
+             ORDER BY s2.id ASC LIMIT 1) AS teacher_name,
+            b.fee_amount, b.start_date, b.start_time,
             TIMESTAMP(b.start_date, b.start_time) AS starts_at,
             TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started, b.end_date, b.description, b.payment_instructions, b.is_active,
             (SELECT COUNT(*) FROM batch_enrollments be
@@ -100,6 +106,7 @@ export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): 
     classId: r.class_id,
     className: r.class_name,
     stream: r.stream,
+    teacherName: r.teacher_name,
     feeAmount: Number(r.fee_amount),
     startDate: r.start_date,
     startTime: r.start_time.slice(0, 5),
@@ -127,6 +134,7 @@ export const saveBatchFn = createServerFn({ method: "POST" })
       endDate?: string;
       description?: string;
       paymentInstructions?: string;
+      isActive?: boolean;
     }) => data,
   )
   .handler(async ({ data }) => {
@@ -135,27 +143,54 @@ export const saveBatchFn = createServerFn({ method: "POST" })
     const end = data.endDate ? input.date(data.endDate, "End date") : null;
     if (end && end < start) throw new Error("The end date is before the start date.");
     const fee = input.number(data.feeAmount, "Fee", 0, 10_000_000);
+    // Optional extra note per batch; global JazzCash/EasyPaisa/Bank accounts come from Payment Settings.
     const instructions = input.optionalText(data.paymentInstructions, "The payment instructions", 2000);
-    if (fee > 0 && !instructions) throw new Error("Write where students should send the fee.");
     const title = input.text(data.title, "the batch title", 160);
     const startTime = input.time(data.startTime || "00:00", "Start time");
     const description = input.optionalText(data.description, "The description", 2000);
+    const hasActiveFlag = typeof data.isActive === "boolean";
+    const isActiveVal = data.isActive === false ? 0 : 1;
     if (data.id) {
       // The class stays: its students already have access through it
       const id = input.id(data.id, "the batch");
-      await dbExec(
-        `UPDATE batches SET title = ?, fee_amount = ?, start_date = ?, start_time = ?, end_date = ?,
-                description = ?, payment_instructions = ? WHERE id = ?`,
-        [title, fee, start, startTime, end, description, instructions, id],
-      );
+      if (hasActiveFlag) {
+        await dbExec(
+          `UPDATE batches SET title = ?, fee_amount = ?, start_date = ?, start_time = ?, end_date = ?,
+                  description = ?, payment_instructions = ?, is_active = ? WHERE id = ?`,
+          [title, fee, start, startTime, end, description, instructions, isActiveVal, id],
+        );
+      } else {
+        await dbExec(
+          `UPDATE batches SET title = ?, fee_amount = ?, start_date = ?, start_time = ?, end_date = ?,
+                  description = ?, payment_instructions = ? WHERE id = ?`,
+          [title, fee, start, startTime, end, description, instructions, id],
+        );
+      }
       return { ok: true, id };
     }
     const res = await dbExec(
       `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
-      [title, input.id(data.classId, "the class"), fee, start, startTime, end, description, instructions],
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [title, input.id(data.classId, "the class"), fee, start, startTime, end, description, instructions, isActiveVal],
     );
     return { ok: true, id: res.insertId };
+  });
+
+export const deleteBatchFn = createServerFn({ method: "POST" })
+  .validator((data: { batchId: number }) => data)
+  .handler(async ({ data }) => {
+    await requireRole(["admin"]);
+    const batchId = input.id(data.batchId, "the batch");
+    const res = await dbExec(
+      `DELETE FROM batches
+       WHERE id = ?
+         AND NOT EXISTS (SELECT 1 FROM batch_enrollments WHERE batch_id = ?)`,
+      [batchId, batchId],
+    );
+    if (res.affectedRows === 0) {
+      throw new Error("Cannot delete a batch that already has student applications. Mark it Coming Soon (Closed) instead.");
+    }
+    return { ok: true };
   });
 
 /** A closed batch takes no new students. Those already approved keep their lectures. */
@@ -249,7 +284,9 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       application_no: string | null;
       batch_id: number;
       batch_title: string;
+      class_id: number;
       class_name: string;
+      teacher_name: string | null;
       fee_amount: string;
       student_id: number;
       student_name: string;
@@ -272,7 +309,11 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       admin_note: string | null;
       created_at: string;
     }>(
-      `SELECT be.id, be.application_no, be.batch_id, b.title AS batch_title, c.name AS class_name, b.fee_amount,
+      `SELECT be.id, be.application_no, be.batch_id, b.title AS batch_title, c.id AS class_id, c.name AS class_name,
+              (SELECT u2.name FROM subjects s2 JOIN users u2 ON u2.id = s2.teacher_id
+               WHERE s2.class_id = c.id AND s2.teacher_id IS NOT NULL
+               ORDER BY s2.id ASC LIMIT 1) AS teacher_name,
+              b.fee_amount,
               be.student_id, u.name AS student_name, u.email AS student_email, u.phone AS student_phone,
               u.father_name, u.cnic, u.city, u.qualification, u.gender,
               be.preferred_timing, be.applicant_notes, u.roll_no,
@@ -290,7 +331,9 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       applicationNo: r.application_no,
       batchId: r.batch_id,
       batchTitle: r.batch_title,
+      classId: r.class_id,
       className: r.class_name,
+      teacherName: r.teacher_name,
       feeAmount: Number(r.fee_amount),
       studentId: r.student_id,
       studentName: r.student_name,
@@ -426,15 +469,90 @@ export const getComingSoonCoursesFn = createServerFn({ method: "GET" }).handler(
 /** Payment instructions for an open batch when an applicant chooses to pay immediately on /apply. */
 export const getBatchPaymentInfoFn = createServerFn({ method: "GET" })
   .validator((data: { batchId: number }) => data)
-  .handler(async ({ data }): Promise<{ feeAmount: number; paymentInstructions: string | null }> => {
-    const batchId = input.id(data.batchId, "the batch");
-    const [row] = await dbQuery<{ fee_amount: string; payment_instructions: string | null }>(
-      `SELECT b.fee_amount, b.payment_instructions FROM batches b WHERE b.id = ? AND ${OPEN_FOR_NEW}`,
-      [batchId],
-    );
-    if (!row) throw new Error("This batch is closed.");
-    return { feeAmount: Number(row.fee_amount), paymentInstructions: row.payment_instructions };
+  .handler(
+    async ({
+      data,
+    }): Promise<{ feeAmount: number; paymentInstructions: string | null; paymentSettings: PaymentSettings }> => {
+      const batchId = input.id(data.batchId, "the batch");
+      const [[row], paymentSettings] = await Promise.all([
+        dbQuery<{ fee_amount: string; payment_instructions: string | null }>(
+          `SELECT b.fee_amount, b.payment_instructions FROM batches b WHERE b.id = ? AND ${OPEN_FOR_NEW}`,
+          [batchId],
+        ),
+        getPaymentSettings(),
+      ]);
+      if (!row) throw new Error("This batch is closed.");
+      return { feeAmount: Number(row.fee_amount), paymentInstructions: row.payment_instructions, paymentSettings };
+    },
+  );
+
+/** Public read of configured payment accounts (JazzCash / EasyPaisa / Bank Account). */
+export const getPaymentSettingsFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<PaymentSettings> => getPaymentSettings(),
+);
+
+/** Admin saves global payment accounts (JazzCash / EasyPaisa / Bank Account). */
+export const savePaymentSettingsFn = createServerFn({ method: "POST" })
+  .validator((data: Partial<PaymentSettings>) => data)
+  .handler(async ({ data }): Promise<PaymentSettings> => {
+    await requireRole(["admin"]);
+    return savePaymentSettings(data);
   });
+
+/** Teacher sees ONLY students enrolled in their assigned courses; admin sees all. */
+export const getTeacherStudentsFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<TeacherStudentRow[]> => {
+    const user = await requireRole(["teacher", "admin"]);
+    const isAdmin = user.role === "admin";
+    const rows = await dbQuery<{
+      student_id: number;
+      student_name: string;
+      student_email: string;
+      student_phone: string | null;
+      roll_no: string | null;
+      father_name: string | null;
+      city: string | null;
+      class_id: number;
+      class_name: string;
+      batch_id: number;
+      batch_title: string;
+      application_no: string | null;
+      status: "pending" | "approved" | "rejected";
+      payment_confirmed: number;
+      created_at: string;
+    }>(
+      `SELECT u.id AS student_id, u.name AS student_name, u.email AS student_email, u.phone AS student_phone,
+              u.roll_no, u.father_name, u.city, c.id AS class_id, c.name AS class_name,
+              b.id AS batch_id, b.title AS batch_title, be.application_no, be.status,
+              be.payment_confirmed, be.created_at
+       FROM batch_enrollments be
+       JOIN batches b ON b.id = be.batch_id
+       JOIN classes c ON c.id = b.class_id
+       JOIN users u ON u.id = be.student_id
+       WHERE be.status != 'rejected'
+         ${isAdmin ? "" : "AND b.class_id IN (SELECT DISTINCT class_id FROM subjects WHERE teacher_id = ?)"}
+       ORDER BY be.payment_confirmed DESC, be.created_at DESC, be.id DESC`,
+      isAdmin ? [] : [user.id],
+    );
+    return rows.map((r) => ({
+      studentId: r.student_id,
+      studentName: r.student_name,
+      studentEmail: r.student_email,
+      studentPhone: r.student_phone,
+      rollNo: r.roll_no,
+      fatherName: r.father_name,
+      city: r.city,
+      classId: r.class_id,
+      className: r.class_name,
+      batchId: r.batch_id,
+      batchTitle: r.batch_title,
+      applicationNo: r.application_no,
+      status: r.status,
+      paymentConfirmed: Boolean(Number(r.payment_confirmed)),
+      createdAt: r.created_at,
+    }));
+  },
+);
 
 /** Makes the student's own account, signs them in and puts them into the batch they applied for. */
 export const applyFn = createServerFn({ method: "POST" })

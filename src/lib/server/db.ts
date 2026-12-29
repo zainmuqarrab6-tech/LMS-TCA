@@ -286,6 +286,12 @@ async function prepareDatabase(): Promise<void> {
       "UPDATE batch_enrollments SET payment_confirmed = 1 WHERE status = 'approved' AND payment_confirmed = 0",
     );
 
+    // Seed default global payment settings row (editable from Admin Dashboard -> Payment Accounts)
+    await connection.execute(
+      "INSERT IGNORE INTO payment_settings (id, campus_note, whatsapp_number) VALUES (1, ?, ?)",
+      [JAN15_PAYMENT_INSTRUCTIONS, "+92 313 8272600"],
+    );
+
     if (process.env["NODE_ENV"] !== "test") {
       await syncAcademyCourses(connection);
       await seedJan15LaunchBatches(connection);

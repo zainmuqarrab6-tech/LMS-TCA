@@ -54,13 +54,27 @@ export const getClassesFn = createServerFn({ method: "GET" }).handler(async (): 
     session_year: string;
     start_date: string | null;
     end_date: string | null;
+    teacher_id: number | null;
+    teacher_name: string | null;
+    open_batch_count: number;
+    total_batch_count: number;
     student_count: number;
   }>(
-    `SELECT c.id, c.name, c.stream, c.session_year, c.start_date, c.end_date, COUNT(u.id) AS student_count
+    `SELECT c.id, c.name, c.stream, c.session_year, c.start_date, c.end_date,
+            (SELECT s.teacher_id FROM subjects s WHERE s.class_id = c.id AND s.teacher_id IS NOT NULL ORDER BY s.id ASC LIMIT 1) AS teacher_id,
+            (SELECT t.name FROM subjects s JOIN users t ON t.id = s.teacher_id WHERE s.class_id = c.id AND s.teacher_id IS NOT NULL ORDER BY s.id ASC LIMIT 1) AS teacher_name,
+            (SELECT COUNT(*) FROM batches b WHERE b.class_id = c.id AND b.is_active = 1 AND (b.end_date IS NULL OR b.end_date >= CURDATE())) AS open_batch_count,
+            (SELECT COUNT(*) FROM batches b WHERE b.class_id = c.id) AS total_batch_count,
+            (SELECT COUNT(DISTINCT x.sid) FROM (
+               SELECT u.id AS sid FROM users u WHERE u.class_id = c.id AND u.role = 'student' AND u.is_active = 1
+               UNION
+               SELECT be.student_id AS sid FROM batch_enrollments be
+               JOIN batches b ON b.id = be.batch_id
+               JOIN users u2 ON u2.id = be.student_id
+               WHERE b.class_id = c.id AND be.status = 'approved' AND be.payment_confirmed = 1 AND u2.is_active = 1
+             ) x) AS student_count
      FROM classes c
-     LEFT JOIN users u ON u.class_id = c.id AND u.role = 'student' AND u.is_active = 1
      ${taught ? `WHERE c.id IN (${marks(taught)})` : ""}
-     GROUP BY c.id
      ORDER BY c.stream ASC, c.name ASC`,
     taught ?? [],
   );
@@ -71,6 +85,10 @@ export const getClassesFn = createServerFn({ method: "GET" }).handler(async (): 
     sessionYear: r.session_year,
     startDate: r.start_date,
     endDate: r.end_date,
+    teacherId: r.teacher_id,
+    teacherName: r.teacher_name,
+    openBatchCount: Number(r.open_batch_count),
+    totalBatchCount: Number(r.total_batch_count),
     studentCount: Number(r.student_count),
   }));
 });
@@ -92,6 +110,13 @@ export const saveClassFn = createServerFn({ method: "POST" })
       /** With a new course: make its subject at once, so that lectures can be added. */
       withSubject?: boolean;
       teacherId?: number | null;
+      /** Optional: create Batch 1 immediately when creating a new course. */
+      createBatch?: {
+        title?: string;
+        feeAmount: number;
+        startTime?: string;
+        isActive?: boolean;
+      } | null;
     }) => data,
   )
   .handler(async ({ data }) => {
@@ -104,31 +129,63 @@ export const saveClassFn = createServerFn({ method: "POST" })
     const session =
       start && end ? `${monthName(start)} - ${monthName(end)}` : input.text(data.sessionYear, "the session", 20);
     const values = [name, stream, session, start, end];
+    const hasTeacherUpdate = data.teacherId !== undefined;
+    const teacherId = data.teacherId ? input.id(data.teacherId, "the teacher") : null;
+    if (teacherId) {
+      const [teacher] = await dbQuery("SELECT id FROM users WHERE id = ? AND role = 'teacher'", [teacherId]);
+      if (!teacher) throw new Error("This teacher was not found.");
+    }
     try {
       if (data.id) {
         const id = input.id(data.id, "the class");
-        await dbExec(
-          "UPDATE classes SET name = ?, stream = ?, session_year = ?, start_date = ?, end_date = ? WHERE id = ?",
-          [...values, id],
-        );
-        return { ok: true, id };
+        return await transaction(async (tx) => {
+          await dbExec(
+            "UPDATE classes SET name = ?, stream = ?, session_year = ?, start_date = ?, end_date = ? WHERE id = ?",
+            [...values, id],
+            tx,
+          );
+          if (hasTeacherUpdate) {
+            const subRes = await dbExec("UPDATE subjects SET teacher_id = ? WHERE class_id = ?", [teacherId, id], tx);
+            if (subRes.affectedRows === 0) {
+              const code = `${name.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "CRS"}-${id}`;
+              await dbExec(
+                "INSERT INTO subjects (class_id, code, name, teacher_id) VALUES (?, ?, ?, ?)",
+                [id, code, name, teacherId],
+                tx,
+              );
+            }
+          }
+          return { ok: true, id };
+        });
       }
-      const teacherId = data.teacherId ? input.id(data.teacherId, "the teacher") : null;
-      if (teacherId) {
-        const [teacher] = await dbQuery("SELECT id FROM users WHERE id = ? AND role = 'teacher'", [teacherId]);
-        if (!teacher) throw new Error("This teacher was not found.");
-      }
+      const batchInput = data.createBatch;
+      const batchFee = batchInput ? input.number(batchInput.feeAmount, "Fee", 0, 10_000_000) : 0;
+      const batchTime = batchInput ? input.time(batchInput.startTime || "16:00", "Start time") : "16:00:00";
+      const batchStartDate = start || todayPK();
+      const batchTitle = batchInput
+        ? input.optionalText(batchInput.title, "Batch title", 160) || `Batch 1 — ${name}`
+        : "";
+      const batchActive = batchInput ? (batchInput.isActive === false ? 0 : 1) : 1;
+
       return await transaction(async (tx) => {
         const res = await dbExec(
           "INSERT INTO classes (name, stream, session_year, start_date, end_date) VALUES (?, ?, ?, ?, ?)",
           values,
           tx,
         );
-        if (data.withSubject) {
+        if (data.withSubject || teacherId) {
           const code = `${name.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "CRS"}-${res.insertId}`;
           await dbExec(
             "INSERT INTO subjects (class_id, code, name, teacher_id) VALUES (?, ?, ?, ?)",
             [res.insertId, code, name, teacherId],
+            tx,
+          );
+        }
+        if (batchInput) {
+          await dbExec(
+            `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+            [batchTitle, res.insertId, batchFee, batchStartDate, batchTime, end, `${name} — Batch 1`, batchActive],
             tx,
           );
         }
@@ -140,6 +197,24 @@ export const saveClassFn = createServerFn({ method: "POST" })
       }
       throw err;
     }
+  });
+
+export const deleteClassFn = createServerFn({ method: "POST" })
+  .validator((data: { id: number }) => data)
+  .handler(async ({ data }) => {
+    await requireRole(["admin"]);
+    const classId = input.id(data.id, "the course");
+    const res = await dbExec(
+      `DELETE FROM classes
+       WHERE id = ?
+         AND NOT EXISTS (SELECT 1 FROM batches WHERE class_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM users WHERE class_id = ?)`,
+      [classId, classId, classId],
+    );
+    if (res.affectedRows === 0) {
+      throw new Error("This course still has batches or enrolled students and cannot be deleted. Close its batches instead.");
+    }
+    return { ok: true };
   });
 
 export const syncAcademyCoursesFn = createServerFn({ method: "POST" }).handler(async () => {

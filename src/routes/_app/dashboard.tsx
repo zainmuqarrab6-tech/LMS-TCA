@@ -80,6 +80,100 @@ function DashboardPage() {
         </div>
       </div>
 
+      {/* Admin Control Center Summary */}
+      {user.role === "admin" && data?.adminStats && (
+        <section className="lms-card space-y-4 p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-lg font-bold text-academy-navy">Admin Control Center</h2>
+              <p className="text-xs text-muted-foreground">
+                Control courses, teachers, batch start dates, fees, payment accounts &amp; student enrollments from one place.
+              </p>
+            </div>
+            <Link
+              to="/admin"
+              search={{ tab: "payments" }}
+              className="inline-flex min-h-9 items-center rounded-lg border border-academy-royal/30 bg-blue-50 px-3 text-xs font-bold text-academy-royal hover:bg-blue-100"
+            >
+              Payment Accounts
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            <Link to="/batches" className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 transition hover:bg-amber-50">
+              <p className="text-[11px] font-semibold text-amber-800">Pending Approvals</p>
+              <p className="mt-1 font-display text-2xl font-bold text-amber-900">{data.adminStats.pendingEnrollments}</p>
+            </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "batches" }}
+              className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 transition hover:bg-emerald-50"
+            >
+              <p className="text-[11px] font-semibold text-emerald-800">Open Batches</p>
+              <p className="mt-1 font-display text-2xl font-bold text-emerald-900">{data.adminStats.openBatches}</p>
+            </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "batches" }}
+              className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 transition hover:bg-slate-100"
+            >
+              <p className="text-[11px] font-semibold text-slate-600">Coming Soon</p>
+              <p className="mt-1 font-display text-2xl font-bold text-academy-navy">{data.adminStats.comingSoonBatches}</p>
+            </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "courses" }}
+              className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 transition hover:bg-blue-50"
+            >
+              <p className="text-[11px] font-semibold text-academy-royal">Total Courses</p>
+              <p className="mt-1 font-display text-2xl font-bold text-academy-navy">{data.adminStats.totalCourses}</p>
+            </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "users" }}
+              className="rounded-xl border border-purple-200 bg-purple-50/70 p-3.5 transition hover:bg-purple-50"
+            >
+              <p className="text-[11px] font-semibold text-purple-800">Active Teachers</p>
+              <p className="mt-1 font-display text-2xl font-bold text-purple-900">{data.adminStats.totalTeachers}</p>
+            </Link>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/admin"
+              search={{ tab: "courses" }}
+              className="inline-flex min-h-9 items-center rounded-lg bg-academy-navy px-3.5 text-xs font-bold text-white hover:bg-academy-navy-light"
+            >
+              Courses &amp; Teachers
+            </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "batches" }}
+              className="inline-flex min-h-9 items-center rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-academy-navy hover:bg-slate-50"
+            >
+              Batches, Dates &amp; Fees
+            </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "payments" }}
+              className="inline-flex min-h-9 items-center rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-academy-navy hover:bg-slate-50"
+            >
+              JazzCash / EasyPaisa / Bank
+            </Link>
+            <Link
+              to="/students"
+              className="inline-flex min-h-9 items-center rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-academy-navy hover:bg-slate-50"
+            >
+              Enrolled Students
+            </Link>
+            <Link
+              to="/batches"
+              className="inline-flex min-h-9 items-center rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-academy-navy hover:bg-slate-50"
+            >
+              Verify Payments
+            </Link>
+          </div>
+        </section>
+      )}
+
       {/* Student / Parent Enrollment & Payment Confirmation Gate Status */}
       {(user.role === "student" || user.role === "parent") && (
         <section className="lms-card space-y-4 p-4 sm:p-6">

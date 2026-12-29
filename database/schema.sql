@@ -349,4 +349,22 @@ CREATE TABLE IF NOT EXISTS app_migrations (
   applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS payment_settings (
+  id INT PRIMARY KEY DEFAULT 1,
+  jazzcash_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  jazzcash_title VARCHAR(120) NULL,
+  jazzcash_number VARCHAR(40) NULL,
+  easypaisa_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  easypaisa_title VARCHAR(120) NULL,
+  easypaisa_number VARCHAR(40) NULL,
+  bank_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  bank_name VARCHAR(120) NULL,
+  bank_title VARCHAR(120) NULL,
+  bank_account VARCHAR(80) NULL,
+  bank_iban VARCHAR(60) NULL,
+  campus_note VARCHAR(500) NULL,
+  whatsapp_number VARCHAR(40) NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

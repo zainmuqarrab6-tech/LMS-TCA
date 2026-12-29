@@ -3,6 +3,7 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, CheckCircle2, Lock, Upload } from "lucide-react";
+import { PaymentAccountsCard, enabledPaymentMethods } from "@/components/PaymentAccountsCard";
 import { Field, ListState, areaCls, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import { getCurrentUserFn } from "@/lib/auth-fns";
 import {
@@ -121,6 +122,13 @@ function ApplyPage() {
     queryFn: () => getBatchPaymentInfoFn({ data: { batchId: chosenId } }),
     enabled: Boolean(step === 3 && chosenId > 0 && mustPay && form.payNow),
   });
+
+  useEffect(() => {
+    const allowed = enabledPaymentMethods(paymentInfo.data?.paymentSettings);
+    if (!allowed.includes(form.paymentMethod as "JazzCash" | "EasyPaisa" | "Bank Transfer")) {
+      setForm((f) => ({ ...f, paymentMethod: allowed[0]! }));
+    }
+  }, [paymentInfo.data?.paymentSettings, form.paymentMethod]);
 
   function canAdvanceStep1() {
     if (!chosenBatch) {
@@ -629,11 +637,11 @@ function ApplyPage() {
 
                     {form.payNow && (
                       <div className="space-y-3 border-t border-border pt-3">
-                        {paymentInfo.data?.paymentInstructions && (
-                          <p className="whitespace-pre-line break-words rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
-                            {paymentInfo.data.paymentInstructions}
-                          </p>
-                        )}
+                        <PaymentAccountsCard
+                          settings={paymentInfo.data?.paymentSettings}
+                          selectedMethod={form.paymentMethod}
+                          extraInstructions={paymentInfo.data?.paymentInstructions}
+                        />
                         <div className="grid gap-3 sm:grid-cols-2">
                           <Field label="Payment Method *">
                             <select
@@ -641,9 +649,11 @@ function ApplyPage() {
                               value={form.paymentMethod}
                               onChange={(e) => set("paymentMethod", e.target.value)}
                             >
-                              <option value="JazzCash">JazzCash</option>
-                              <option value="EasyPaisa">EasyPaisa</option>
-                              <option value="Bank Transfer">Bank Transfer</option>
+                              {enabledPaymentMethods(paymentInfo.data?.paymentSettings).map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
                             </select>
                           </Field>
                           <Field label="Transaction ID *">
