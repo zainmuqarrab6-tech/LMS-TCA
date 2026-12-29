@@ -51,13 +51,13 @@ function DashboardPage() {
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <p className="text-xs uppercase tracking-[0.18em] text-amber-300 font-semibold">
-              {user.stream ? user.stream : "Academic Portal"}
+              {user.stream ? user.stream : "Courses Portal"}
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-bold mt-1">
               Welcome back, {user.name.split(" ")[0]}!
             </h1>
             <p className="text-blue-100/85 text-sm mt-1">
-              {user.role === "admin" && "Manage classes, faculty, students, lectures and announcements."}
+              {user.role === "admin" && "Manage 3 & 6-month courses, batches, instructors, students, lectures and announcements."}
               {user.role === "teacher" && "Upload lectures & notes, grade homework, run quizzes, and teach live."}
               {user.role === "student" && `${user.className || "Student"} — stay on top of lectures, quizzes, and deadlines.`}
               {user.role === "parent" && "Read-only overview of your children's lectures, assignments and quizzes."}

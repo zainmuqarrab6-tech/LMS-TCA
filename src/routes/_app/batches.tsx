@@ -14,7 +14,7 @@ import {
   setBatchActiveFn,
 } from "@/lib/batch-fns";
 import { getClassesFn } from "@/lib/lms-fns";
-import { formatCurrencyPKR, formatDatePK, formatDateTimePK, readFile, saveFile, todayPK } from "@/lib/utils";
+import { formatCurrencyPKR, formatDatePK, formatDateTimePK, readFile, saveFile, sessionEnd, todayPK } from "@/lib/utils";
 import { NOT_PAID } from "@/lib/types";
 import type { BatchEnrollmentAdminRow, BatchItem } from "@/lib/types";
 
@@ -100,9 +100,16 @@ function BatchesPage() {
               >
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold uppercase text-academy-royal">
-                      {b.stream}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold uppercase text-academy-royal">
+                        {b.stream}
+                      </span>
+                      {batchDurationLabel(b.startDate, b.endDate) && (
+                        <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                          {batchDurationLabel(b.startDate, b.endDate)}
+                        </span>
+                      )}
+                    </div>
                     <span className="font-display text-base font-bold text-academy-navy">
                       {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
                     </span>
@@ -227,6 +234,13 @@ function StudentBatchStatus({
 
 /** Midnight means that no time was set: the batch opens with the day. */
 const startText = (b: BatchItem) => (b.startTime === "00:00" ? formatDatePK(b.startDate) : formatDateTimePK(b.startsAt));
+
+const batchDurationLabel = (startDate: string, endDate: string | null) => {
+  if (!startDate || !endDate) return null;
+  if (sessionEnd(startDate, 3) === endDate) return "3 Months";
+  if (sessionEnd(startDate, 6) === endDate) return "6 Months";
+  return null;
+};
 
 /** Applied, but the office has no payment to check yet; or never applied. */
 const needsPayment = (b: BatchItem) =>
@@ -534,13 +548,14 @@ function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; 
 
 function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () => void }) {
   const queryClient = useQueryClient();
+  const initialStart = batch?.startDate ?? todayPK();
   const [form, setForm] = useState({
     title: batch?.title ?? "",
     classId: batch ? String(batch.classId) : "",
     feeAmount: batch ? String(batch.feeAmount) : "",
-    startDate: batch?.startDate ?? todayPK(),
+    startDate: initialStart,
     startTime: batch?.startTime ?? "16:00",
-    endDate: batch?.endDate ?? "",
+    endDate: batch?.endDate ?? sessionEnd(initialStart, 3),
     description: batch?.description ?? "",
     paymentInstructions: batch?.paymentInstructions ?? "",
   });
@@ -598,6 +613,7 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
       </Field>
       <SessionDates
         key={form.classId}
+        endRequired
         start={form.startDate}
         end={form.endDate}
         onChange={(startDate, endDate) => setForm((f) => ({ ...f, startDate, endDate }))}

@@ -1,6 +1,6 @@
 import mysql from "mysql2/promise";
 import { hashPassword } from "./password";
-import { ACADEMY_COURSES } from "../academy-courses";
+import { ACADEMY_COURSES, REMOVED_SCHOOL_CLASSES } from "../academy-courses";
 import schemaSql from "../../../database/schema.sql?raw";
 
 /** A failed query. Browsers get this short text; the details go to the server log only. */
@@ -64,28 +64,46 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["announcements", "batch_id", "INT NULL"],
 ];
 
-/** Ensures all official courses from The Century Academy website exist in classes + subjects. */
+/** Ensures only the 10 skill courses (3 Months / 6 Months) exist in classes + subjects, and removes unused school classes. */
 export async function syncAcademyCourses(runner?: Runner): Promise<{
   addedCourses: number;
   addedSubjects: number;
+  removedSchoolClasses: number;
   total: number;
 }> {
   const exec = runner ?? getPool();
   let addedCourses = 0;
   let addedSubjects = 0;
+  let removedSchoolClasses = 0;
+
+  // Safely remove school/academic programs that belong to the campus portal, not this Courses LMS.
+  for (const name of REMOVED_SCHOOL_CLASSES) {
+    const [res] = await exec.execute(
+      `DELETE FROM classes
+       WHERE LOWER(name) = LOWER(?)
+         AND NOT EXISTS (SELECT 1 FROM batches WHERE class_id = classes.id)
+         AND NOT EXISTS (SELECT 1 FROM users WHERE class_id = classes.id)`,
+      [name],
+    );
+    removedSchoolClasses += Number((res as mysql.ResultSetHeader).affectedRows || 0);
+  }
+
   for (const course of ACADEMY_COURSES) {
     const [existing] = await exec.execute(
-      "SELECT id FROM classes WHERE LOWER(name) = LOWER(?) LIMIT 1",
+      "SELECT id, session_year, start_date FROM classes WHERE LOWER(name) = LOWER(?) LIMIT 1",
       [course.title],
     );
     const existingRows = existing as mysql.RowDataPacket[];
     let classId: number;
     if (existingRows.length > 0) {
       classId = Number(existingRows[0]!["id"]);
+      if (!existingRows[0]!["start_date"] && existingRows[0]!["session_year"] === "2026-2027") {
+        await exec.execute("UPDATE classes SET session_year = ? WHERE id = ?", [course.duration, classId]);
+      }
     } else {
       const [inserted] = await exec.execute(
-        "INSERT INTO classes (name, stream, session_year) VALUES (?, ?, '2026-2027')",
-        [course.title, course.stream],
+        "INSERT INTO classes (name, stream, session_year) VALUES (?, ?, ?)",
+        [course.title, course.stream, course.duration],
       );
       classId = Number((inserted as mysql.ResultSetHeader).insertId);
       addedCourses++;
@@ -102,7 +120,7 @@ export async function syncAcademyCourses(runner?: Runner): Promise<{
       addedSubjects++;
     }
   }
-  return { addedCourses, addedSubjects, total: ACADEMY_COURSES.length };
+  return { addedCourses, addedSubjects, removedSchoolClasses, total: ACADEMY_COURSES.length };
 }
 
 async function prepareDatabase(): Promise<void> {

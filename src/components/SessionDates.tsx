@@ -1,19 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Field, inputCls } from "@/components/ui";
 import { sessionEnd } from "@/lib/utils";
 
 const LENGTHS = [
-  [1, "1 month"],
-  [2, "2 months"],
-  [3, "3 months"],
-  [6, "6 months"],
-  [12, "1 year"],
+  [3, "3 Months"],
+  [6, "6 Months"],
 ] as const;
 
 const lengthOf = (start: string, end: string) =>
-  String(LENGTHS.find(([months]) => start && end && sessionEnd(start, months) === end)?.[0] ?? "");
+  String(LENGTHS.find(([months]) => start && end && sessionEnd(start, months) === end)?.[0] ?? "3");
 
-/** Start date and length; the end date fills itself in and can still be changed by hand. */
+/** Start date and strict course duration (3 Months or 6 Months only). End date auto-calculates. */
 export function SessionDates({
   start,
   end,
@@ -26,7 +23,17 @@ export function SessionDates({
   onChange: (start: string, end: string) => void;
 }) {
   const [months, setMonths] = useState(() => lengthOf(start, end));
-  const endFor = (day: string, length: string) => (day && length ? sessionEnd(day, Number(length)) : end);
+
+  useEffect(() => {
+    if (!start) return;
+    const expected = sessionEnd(start, Number(months));
+    if (end !== expected) {
+      onChange(start, expected);
+    }
+    // Only normalize on mount / start / months mismatch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [start, months]);
+
   return (
     <>
       <Field label="Start date">
@@ -35,19 +42,23 @@ export function SessionDates({
           type="date"
           className={inputCls}
           value={start}
-          onChange={(e) => onChange(e.target.value, endFor(e.target.value, months))}
+          onChange={(e) => {
+            const nextStart = e.target.value;
+            onChange(nextStart, nextStart ? sessionEnd(nextStart, Number(months)) : "");
+          }}
         />
       </Field>
-      <Field label="Length">
+      <Field label="Course Duration">
         <select
+          required
           className={inputCls}
           value={months}
           onChange={(e) => {
-            setMonths(e.target.value);
-            onChange(start, endFor(start, e.target.value));
+            const nextMonths = e.target.value;
+            setMonths(nextMonths);
+            onChange(start, start ? sessionEnd(start, Number(nextMonths)) : "");
           }}
         >
-          <option value="">Choose the end date myself</option>
           {LENGTHS.map(([value, label]) => (
             <option key={value} value={value}>
               {label}
@@ -55,17 +66,13 @@ export function SessionDates({
           ))}
         </select>
       </Field>
-      <Field label={endRequired ? "End date" : "End date (optional)"}>
+      <Field label="End date (auto-calculated)">
         <input
           type="date"
           required={endRequired}
-          min={start}
-          className={inputCls}
-          value={end}
-          onChange={(e) => {
-            setMonths(lengthOf(start, e.target.value));
-            onChange(start, e.target.value);
-          }}
+          readOnly
+          className={`${inputCls} bg-slate-50 text-slate-600`}
+          value={start ? sessionEnd(start, Number(months)) : end}
         />
       </Field>
     </>

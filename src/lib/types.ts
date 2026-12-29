@@ -6,7 +6,7 @@ export type AcademicStream = string;
 /** Payment method of a student who applied and has not sent a payment yet. */
 export const NOT_PAID = "Not paid yet";
 
-export const COURSE_TYPES = ["Computer & IT", "Fine Arts", "Academics", "Language"];
+export const COURSE_TYPES = ["Computer & IT", "Fine Arts", "Language"];
 
 export interface SessionUser {
   id: number;

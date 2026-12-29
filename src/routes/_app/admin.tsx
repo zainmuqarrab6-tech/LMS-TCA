@@ -231,7 +231,7 @@ function Classes() {
         await queryClient.invalidateQueries({ queryKey: ["subjects"] });
         return res;
       },
-      "All 12 website courses are synced with the LMS.",
+      "All 10 skill courses (3 & 6 months) are synced with the LMS.",
       "Could not sync website courses.",
     );
     setSyncing(false);
@@ -283,20 +283,22 @@ function Classes() {
 
 function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; types: string[]; onClose: () => void }) {
   const queryClient = useQueryClient();
+  const initialStart = group?.startDate ?? todayPK();
   const [form, setForm] = useState({
     name: group?.name ?? "",
     stream: group?.stream ?? COURSE_TYPES[0]!,
-    sessionYear: group && !group.startDate ? group.sessionYear : "2026-2027",
-    startDate: group?.startDate ?? todayPK(),
-    endDate: group?.endDate ?? sessionEnd(todayPK(), 3),
+    startDate: initialStart,
+    endDate: group?.endDate ?? sessionEnd(initialStart, 3),
   });
   const set = (change: Partial<typeof form>) => setForm((f) => ({ ...f, ...change }));
-  const [byDates, setByDates] = useState(group ? Boolean(group.startDate) : true);
   const [teacherId, setTeacherId] = useState("");
   const users = useQuery({ queryKey: ["directory-users"], queryFn: () => getDirectoryUsersFn() });
   const [busy, setBusy] = useState(false);
+  const categoryOptions = [...new Set([...COURSE_TYPES, ...(group?.stream ? [group.stream] : []), ...types])].filter(
+    (t) => t !== "Academics" || t === group?.stream,
+  );
   return (
-    <Modal title={group ? `Edit ${group.name}` : "New course"} onClose={onClose}>
+    <Modal title={group ? `Edit ${group.name}` : "New course (3 or 6 Months)"} onClose={onClose}>
       <form
         className="grid gap-4 sm:grid-cols-2"
         onSubmit={async (e) => {
@@ -308,7 +310,8 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
                 data: {
                   ...form,
                   id: group?.id,
-                  startDate: byDates ? form.startDate : null,
+                  startDate: form.startDate,
+                  endDate: form.endDate,
                   withSubject: !group,
                   teacherId: Number(teacherId) || null,
                 },
@@ -325,18 +328,19 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
         <Field label="Course name">
           <input required maxLength={120} className={inputCls} value={form.name} onChange={(e) => set({ name: e.target.value })} />
         </Field>
-        <Field label="Course type (choose or write)">
-          <input required maxLength={40} list="course-types" className={inputCls} value={form.stream} onChange={(e) => set({ stream: e.target.value })} />
-          <datalist id="course-types">
-            {types.map((t) => (
-              <option key={t} value={t} />
+        <Field label="Course category">
+          <select required className={inputCls} value={form.stream} onChange={(e) => set({ stream: e.target.value })}>
+            {categoryOptions.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
             ))}
-          </datalist>
+          </select>
         </Field>
         {!group && (
-          <Field label="Teacher" className="sm:col-span-2">
+          <Field label="Instructor" className="sm:col-span-2">
             <select className={inputCls} value={teacherId} onChange={(e) => setTeacherId(e.target.value)}>
-              <option value="">No teacher yet</option>
+              <option value="">No instructor yet</option>
               {users.data
                 ?.filter((u) => u.role === "teacher" && u.isActive)
                 .map((t) => (
@@ -347,24 +351,12 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
             </select>
           </Field>
         )}
-        <Field label="Session" className="sm:col-span-2">
-          <select className={inputCls} value={byDates ? "dates" : "year"} onChange={(e) => setByDates(e.target.value === "dates")}>
-            <option value="year">A whole year</option>
-            <option value="dates">Exact dates (3 months or other)</option>
-          </select>
-        </Field>
-        {byDates ? (
-          <SessionDates
-            endRequired
-            start={form.startDate}
-            end={form.endDate}
-            onChange={(startDate, endDate) => set({ startDate, endDate })}
-          />
-        ) : (
-          <Field label="Year, for example 2026-2027">
-            <input required maxLength={20} className={inputCls} value={form.sessionYear} onChange={(e) => set({ sessionYear: e.target.value })} />
-          </Field>
-        )}
+        <SessionDates
+          endRequired
+          start={form.startDate}
+          end={form.endDate}
+          onChange={(startDate, endDate) => set({ startDate, endDate })}
+        />
         <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>
           {busy ? "Saving…" : "Save course"}
         </button>

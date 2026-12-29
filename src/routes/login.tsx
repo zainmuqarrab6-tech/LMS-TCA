@@ -70,7 +70,7 @@ function LoginPage() {
 
         <div className="relative z-10 space-y-6 max-w-lg">
           <h2 className="font-display text-4xl font-bold leading-tight">
-            One Modern LMS for Learning, Testing &amp; Progress
+            Online Courses LMS — 3 &amp; 6 Months Skill Programs
           </h2>
           <p className="text-blue-100/85 text-base leading-relaxed">
             Access video lectures, PDF notes, homework submissions, timed MCQ quizzes, live

@@ -1,19 +1,26 @@
 /**
- * Official course catalog synced from The Century Academy website.
+ * Official skill courses catalog synced from The Century Academy website.
+ * The LMS is exclusively for 3-Month and 6-Month skill courses (no school/academic classes).
  * Safe for both client and server imports.
  */
 
 export interface AcademyCourseDefinition {
   slug: string;
   title: string;
-  stream: "Fine Arts" | "Computer & IT" | "Academics" | "Language";
+  stream: "Fine Arts" | "Computer & IT" | "Language";
   code: string;
-  duration: string;
+  duration: "3 Months / 6 Months";
   summary: string;
   description: string;
   outline: string[];
   certification: string;
 }
+
+/** School/academic programs that must stay campus-only and NOT exist in the Courses LMS. */
+export const REMOVED_SCHOOL_CLASSES = [
+  "Classes One to Intermediate (1 – 12)",
+  "Cambridge O & A Levels",
+];
 
 export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
   {
@@ -21,7 +28,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Calligraphy Course",
     stream: "Fine Arts",
     code: "CAL-101",
-    duration: "2 – 3 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Master the beauty of handwritten art with traditional Arabic (Kufic, Naskh, Thuluth), Urdu Nastaliq, and modern English scripts.",
     description:
@@ -40,7 +47,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Sketching Course",
     stream: "Fine Arts",
     code: "SKT-101",
-    duration: "2 – 3 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Build strong foundational drawing skills: line drawing, shading, proportions, perspective, and realistic portraiture.",
     description:
@@ -59,7 +66,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Painting Course",
     stream: "Fine Arts",
     code: "PNT-101",
-    duration: "3 – 4 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Explore color theory, brush handling, blending, and composition across watercolors, acrylics, and poster colors on canvas.",
     description:
@@ -78,7 +85,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Resin Art Course",
     stream: "Fine Arts",
     code: "RSN-101",
-    duration: "1 – 2 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Modern epoxy resin craft: create luxury trays, coasters, keychains, geode wall art, jewelry, and glossy decorative pieces.",
     description:
@@ -97,7 +104,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Digital Marketing Course",
     stream: "Computer & IT",
     code: "DGM-101",
-    duration: "2 – 3 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Master Meta Ads (Facebook & Instagram), SEO, Google Ads, Content Strategy, Branding, and Analytics to scale businesses online.",
     description:
@@ -116,7 +123,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Graphic Design Course",
     stream: "Computer & IT",
     code: "GRD-101",
-    duration: "2 – 3 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Design professional visual branding, logos, social media posts, and print marketing with Photoshop, Illustrator, and Canva.",
     description:
@@ -135,7 +142,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "WordPress Course",
     stream: "Computer & IT",
     code: "WPR-101",
-    duration: "2 – 3 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Build modern, responsive websites and online stores without coding using Elementor, WooCommerce, SEO, and secure hosting.",
     description:
@@ -154,7 +161,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Video Editing Course",
     stream: "Computer & IT",
     code: "VDE-101",
-    duration: "2 – 3 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Create high-impact videos for YouTube, TikTok, and commercials using Adobe Premiere Pro, CapCut, audio mixing, and motion graphics.",
     description:
@@ -173,7 +180,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     title: "Basic IT & Computer Courses",
     stream: "Computer & IT",
     code: "BIT-101",
-    duration: "1 – 3 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Practical digital literacy covering Windows OS, Microsoft Office (Word, Excel, PowerPoint), fast typing, and internet safety.",
     description:
@@ -189,49 +196,11 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
     certification: "Diploma in Information Technology (DIT) / Office Automation",
   },
   {
-    slug: "classes-one-to-intermediate",
-    title: "Classes One to Intermediate (1 – 12)",
-    stream: "Academics",
-    code: "ACD-101",
-    duration: "Full Academic Session",
-    summary:
-      "Comprehensive school coaching for Primary, Middle, Matric, and Intermediate (FSc Pre-Medical, Pre-Engineering, ICS, I.Com, FA).",
-    description:
-      "Our academic programs for Classes One to Intermediate provide a strong foundation in science, commerce, arts, and computer skills with experienced teachers and board exam preparation.",
-    outline: [
-      "Primary & Middle (Class 1 – 8): Core conceptual foundation in all subjects",
-      "Matric (9th & 10th): Science (Biology/Computer) and Arts groups coaching",
-      "FSc Pre-Medical & Pre-Engineering: Physics, Chemistry, Biology, Mathematics",
-      "ICS & I.Com: Computer Science, Statistics, Accounting & Commerce",
-      "Daily revision, weekly test series, past paper solutions, and board prep",
-    ],
-    certification: "Academic Progress Card & Board Exam Excellence Certificate",
-  },
-  {
-    slug: "cambridge-o-a-levels",
-    title: "Cambridge O & A Levels",
-    stream: "Academics",
-    code: "CAM-101",
-    duration: "Session Based",
-    summary:
-      "World-class Cambridge Assessment International Education (CAIE) coaching with past paper drills, critical thinking, and exam mastery.",
-    description:
-      "Our O & A Levels program focuses on academic excellence, critical thinking, and past paper mastery with experienced Cambridge-certified educators.",
-    outline: [
-      "Cambridge O Level (IGCSE): Sciences, Mathematics, English, Business, Economics",
-      "Cambridge A Level: Advanced Sciences, Further Maths, Accounting, Humanities",
-      "Topical and yearly past paper drills with strict CAIE marking schemes",
-      "Concept-oriented tutoring by experienced Cambridge-certified educators",
-      "University entrance advice and international application support",
-    ],
-    certification: "Cambridge CAIE Exam Preparation Certificate",
-  },
-  {
     slug: "english-spoken-course",
     title: "English Spoken Course",
     stream: "Language",
     code: "ENG-101",
-    duration: "2 Months",
+    duration: "3 Months / 6 Months",
     summary:
       "Achieve fluent English speaking, clear pronunciation, wide vocabulary, and poise in presentations and interviews.",
     description:
