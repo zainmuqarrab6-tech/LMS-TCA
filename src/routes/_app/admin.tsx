@@ -3,6 +3,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GraduationCap, Pencil, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { AccountDialog, ROLES } from "@/components/AccountDialog";
+import { AdminCertificatesPanel } from "@/components/AdminCertificatesPanel";
 import { PaymentAccountsCard } from "@/components/PaymentAccountsCard";
 import { SessionDates } from "@/components/SessionDates";
 import {
@@ -44,8 +45,8 @@ import {
   type UserRole,
 } from "@/lib/types";
 
-type AdminTab = "courses" | "batches" | "payments" | "users" | "subjects";
-const ADMIN_TABS: AdminTab[] = ["courses", "batches", "payments", "users", "subjects"];
+type AdminTab = "courses" | "batches" | "payments" | "certificates" | "users" | "subjects";
+const ADMIN_TABS: AdminTab[] = ["courses", "batches", "payments", "certificates", "users", "subjects"];
 
 export const Route = createFileRoute("/_app/admin")({
   validateSearch: (search: Record<string, unknown>): { tab?: AdminTab } => {
@@ -79,6 +80,7 @@ function AdminPage() {
             ["courses", "Courses & Teachers"],
             ["batches", "Batches, Dates & Fees"],
             ["payments", "Payment Accounts"],
+            ["certificates", "Certificates"],
             ["users", "Accounts"],
             ["subjects", "Subjects"],
           ] as const
@@ -101,6 +103,8 @@ function AdminPage() {
         <BatchesAdmin />
       ) : tab === "payments" ? (
         <PaymentSettingsTab />
+      ) : tab === "certificates" ? (
+        <AdminCertificatesPanel />
       ) : tab === "users" ? (
         <Users />
       ) : (

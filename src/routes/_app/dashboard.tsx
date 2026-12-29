@@ -1,6 +1,7 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Award,
   BookOpen,
   CalendarCheck,
   CheckCircle2,
@@ -98,7 +99,7 @@ function DashboardPage() {
               Payment Accounts
             </Link>
           </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             <Link to="/batches" className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 transition hover:bg-amber-50">
               <p className="text-[11px] font-semibold text-amber-800">Pending Approvals</p>
               <p className="mt-1 font-display text-2xl font-bold text-amber-900">{data.adminStats.pendingEnrollments}</p>
@@ -135,6 +136,14 @@ function DashboardPage() {
               <p className="text-[11px] font-semibold text-purple-800">Active Teachers</p>
               <p className="mt-1 font-display text-2xl font-bold text-purple-900">{data.adminStats.totalTeachers}</p>
             </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "certificates" }}
+              className="rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 transition hover:bg-emerald-100"
+            >
+              <p className="text-[11px] font-semibold text-emerald-800">Issued Certificates</p>
+              <p className="mt-1 font-display text-2xl font-bold text-emerald-900">{data.adminStats.issuedCertificates}</p>
+            </Link>
           </div>
           <div className="flex flex-wrap gap-2">
             <Link
@@ -163,6 +172,13 @@ function DashboardPage() {
               className="inline-flex min-h-9 items-center rounded-lg border border-border bg-white px-3.5 text-xs font-semibold text-academy-navy hover:bg-slate-50"
             >
               Enrolled Students
+            </Link>
+            <Link
+              to="/admin"
+              search={{ tab: "certificates" }}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              <Award className="size-3.5" /> Certificates
             </Link>
             <Link
               to="/batches"
@@ -302,6 +318,14 @@ function DashboardPage() {
                           className="inline-flex min-h-9 items-center rounded-lg border border-border px-3 text-xs font-semibold text-academy-navy hover:bg-slate-50"
                         >
                           View Status
+                        </Link>
+                      )}
+                      {enr.certificateNo && (
+                        <Link
+                          to="/certificates"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700"
+                        >
+                          <Award className="size-3.5" /> Certificate Issued — Download
                         </Link>
                       )}
                     </div>

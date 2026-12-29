@@ -415,3 +415,60 @@ export interface TeacherStudentRow {
   paymentConfirmed: boolean;
   createdAt: string;
 }
+
+export interface CompletionCriteria {
+  paymentConfirmed: boolean;
+  totalLessons: number;
+  completedLessons: number;
+  lecturePercent: number;
+  totalAssignments: number;
+  submittedAssignments: number;
+  gradedAssignments: number;
+  assignmentMarksObtained: number;
+  assignmentMaxMarks: number;
+  totalQuizzes: number;
+  attemptedQuizzes: number;
+  quizScore: number;
+  quizTotalMarks: number;
+  batchCompleted: boolean;
+  overallPercent: number;
+  criteriaMet: boolean;
+}
+
+export interface CertificateRecord {
+  id: number;
+  certificateNo: string;
+  enrollmentId: number | null;
+  studentId: number;
+  classId: number;
+  batchId: number;
+  studentName: string;
+  courseName: string;
+  startDate: string;
+  endDate: string;
+  durationLabel: string;
+  issueDate: string;
+  status: "issued" | "revoked";
+  remarks: string | null;
+  issuedByName: string | null;
+  createdAt: string;
+}
+
+export interface CertificateCandidateRow {
+  enrollmentId: number;
+  applicationNo: string | null;
+  studentId: number;
+  studentName: string;
+  studentEmail: string;
+  rollNo: string | null;
+  classId: number;
+  courseName: string;
+  batchId: number;
+  batchTitle: string;
+  startDate: string;
+  endDate: string;
+  suggestedDuration: string;
+  suggestedCertNo: string;
+  criteria: CompletionCriteria;
+  certificate: CertificateRecord | null;
+}

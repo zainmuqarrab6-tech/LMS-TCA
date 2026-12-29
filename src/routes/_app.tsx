@@ -7,6 +7,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import {
+  Award,
   BookOpen,
   CalendarCheck,
   ClipboardList,
@@ -60,6 +61,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/attendance", label: "Attendance", icon: CalendarCheck, schoolRecord: true },
   { to: "/results", label: "Marks & Results", icon: GraduationCap, schoolRecord: true },
   { to: "/fees", label: "Fee Status", icon: Receipt, schoolRecord: true, roles: ["admin", "student", "parent"] },
+  { to: "/certificates", label: "Certificates", icon: Award, roles: ["admin", "student", "parent"] },
   { to: "/announcements", label: "Announcements", icon: Megaphone },
   { to: "/doubts", label: "Questions", icon: MessageSquare },
   { to: "/students", label: "Students", icon: Users, roles: ["admin", "teacher"] },

@@ -367,4 +367,28 @@ CREATE TABLE IF NOT EXISTS payment_settings (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS certificates (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  certificate_no VARCHAR(60) NOT NULL UNIQUE,
+  enrollment_id INT NULL,
+  student_id INT NOT NULL,
+  class_id INT NOT NULL,
+  batch_id INT NOT NULL,
+  student_name VARCHAR(120) NOT NULL,
+  course_name VARCHAR(160) NOT NULL,
+  start_date DATE NOT NULL,
+  end_date DATE NOT NULL,
+  duration_label VARCHAR(80) NOT NULL DEFAULT '12 weeks',
+  issue_date DATE NOT NULL,
+  issued_by INT NULL,
+  status ENUM('issued', 'revoked') NOT NULL DEFAULT 'issued',
+  remarks VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_cert_batch_student (batch_id, student_id),
+  CONSTRAINT fk_cert_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_cert_class FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+  CONSTRAINT fk_cert_batch FOREIGN KEY (batch_id) REFERENCES batches(id) ON DELETE CASCADE,
+  CONSTRAINT fk_cert_issuer FOREIGN KEY (issued_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

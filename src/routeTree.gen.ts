@@ -18,6 +18,7 @@ import { Route as AppAnnouncementsRouteImport } from './routes/_app/announcement
 import { Route as AppAssignmentsRouteImport } from './routes/_app/assignments'
 import { Route as AppAttendanceRouteImport } from './routes/_app/attendance'
 import { Route as AppBatchesRouteImport } from './routes/_app/batches'
+import { Route as AppCertificatesRouteImport } from './routes/_app/certificates'
 import { Route as AppCoursesRouteImport } from './routes/_app/courses'
 import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
 import { Route as AppDoubtsRouteImport } from './routes/_app/doubts'
@@ -70,6 +71,11 @@ const AppAttendanceRoute = AppAttendanceRouteImport.update({
 const AppBatchesRoute = AppBatchesRouteImport.update({
   id: '/batches',
   path: '/batches',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppCertificatesRoute = AppCertificatesRouteImport.update({
+  id: '/certificates',
+  path: '/certificates',
   getParentRoute: () => AppRoute,
 } as any)
 const AppCoursesRoute = AppCoursesRouteImport.update({
@@ -127,6 +133,7 @@ export interface FileRoutesByFullPath {
   '/assignments': typeof AppAssignmentsRoute
   '/attendance': typeof AppAttendanceRoute
   '/batches': typeof AppBatchesRoute
+  '/certificates': typeof AppCertificatesRoute
   '/courses': typeof AppCoursesRoute
   '/dashboard': typeof AppDashboardRoute
   '/doubts': typeof AppDoubtsRoute
@@ -146,6 +153,7 @@ export interface FileRoutesByTo {
   '/assignments': typeof AppAssignmentsRoute
   '/attendance': typeof AppAttendanceRoute
   '/batches': typeof AppBatchesRoute
+  '/certificates': typeof AppCertificatesRoute
   '/courses': typeof AppCoursesRoute
   '/dashboard': typeof AppDashboardRoute
   '/doubts': typeof AppDoubtsRoute
@@ -167,6 +175,7 @@ export interface FileRoutesById {
   '/_app/assignments': typeof AppAssignmentsRoute
   '/_app/attendance': typeof AppAttendanceRoute
   '/_app/batches': typeof AppBatchesRoute
+  '/_app/certificates': typeof AppCertificatesRoute
   '/_app/courses': typeof AppCoursesRoute
   '/_app/dashboard': typeof AppDashboardRoute
   '/_app/doubts': typeof AppDoubtsRoute
@@ -188,6 +197,7 @@ export interface FileRouteTypes {
     | '/assignments'
     | '/attendance'
     | '/batches'
+    | '/certificates'
     | '/courses'
     | '/dashboard'
     | '/doubts'
@@ -207,6 +217,7 @@ export interface FileRouteTypes {
     | '/assignments'
     | '/attendance'
     | '/batches'
+    | '/certificates'
     | '/courses'
     | '/dashboard'
     | '/doubts'
@@ -227,6 +238,7 @@ export interface FileRouteTypes {
     | '/_app/assignments'
     | '/_app/attendance'
     | '/_app/batches'
+    | '/_app/certificates'
     | '/_app/courses'
     | '/_app/dashboard'
     | '/_app/doubts'
@@ -310,6 +322,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppBatchesRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/certificates': {
+      id: '/_app/certificates'
+      path: '/certificates'
+      fullPath: '/certificates'
+      preLoaderRoute: typeof AppCertificatesRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/courses': {
       id: '/_app/courses'
       path: '/courses'
@@ -382,6 +401,7 @@ interface AppRouteChildren {
   AppAssignmentsRoute: typeof AppAssignmentsRoute
   AppAttendanceRoute: typeof AppAttendanceRoute
   AppBatchesRoute: typeof AppBatchesRoute
+  AppCertificatesRoute: typeof AppCertificatesRoute
   AppCoursesRoute: typeof AppCoursesRoute
   AppDashboardRoute: typeof AppDashboardRoute
   AppDoubtsRoute: typeof AppDoubtsRoute
@@ -399,6 +419,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppAssignmentsRoute: AppAssignmentsRoute,
   AppAttendanceRoute: AppAttendanceRoute,
   AppBatchesRoute: AppBatchesRoute,
+  AppCertificatesRoute: AppCertificatesRoute,
   AppCoursesRoute: AppCoursesRoute,
   AppDashboardRoute: AppDashboardRoute,
   AppDoubtsRoute: AppDoubtsRoute,

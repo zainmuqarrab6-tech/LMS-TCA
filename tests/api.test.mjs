@@ -790,3 +790,93 @@ test("admin payment settings and automatic course-to-teacher student routing", o
   // Batch with enrollment cannot be deleted
   await refuse("admin", "deleteBatchFn", { batchId: batch.id }, /already has student applications/);
 });
+
+test("course completion certificates: criteria calculated, student gated until admin issues, revoke hides again", options, async () => {
+  const cId = (await as("admin", "saveClassFn", {
+    name: "Computer Basics Cert",
+    stream: "Computer & IT",
+    startDate: "2027-01-15",
+    endDate: "2027-04-14",
+    withSubject: true,
+    teacherId: ids.t1,
+  })).id;
+  const sub = (await as("t1", "getSubjectsFn")).find((s) => s.classId === cId);
+  const lecId = (await as("t1", "saveLessonFn", { subjectId: sub.id, title: "Intro", videoUrl: "https://youtu.be/abcdefghij5" })).id;
+  const batch = (await as("admin", "saveBatchFn", {
+    title: "Cert Batch 1",
+    classId: cId,
+    feeAmount: 0,
+    startDate: "2026-01-01",
+    endDate: "2026-03-31",
+  })).id;
+
+  await as("cert1", "applyFn", { batchId: batch, name: "Ali Raza", email: "cert1@test.pk", phone: "03001119901", password: PASS });
+  await as("cert2", "applyFn", { batchId: batch, name: "Sara Khan", email: "cert2@test.pk", phone: "03001119902", password: PASS });
+  await as("cert1", "toggleLessonCompleteFn", { lessonId: lecId, completed: true });
+
+  // Non-admin cannot issue or revoke certificates
+  const adminData = await as("admin", "getCertificatesAdminFn");
+  const r1 = adminData.rows.find((r) => r.studentEmail === "cert1@test.pk");
+  const r2 = adminData.rows.find((r) => r.studentEmail === "cert2@test.pk");
+  assert.ok(r1 && r2);
+  assert.equal(r1.criteria.completedLessons, 1);
+  assert.equal(r1.criteria.criteriaMet, true);
+
+  await refuse("t1", "issueCertificateFn", {
+    enrollmentId: r1.enrollmentId,
+    studentId: r1.studentId,
+    batchId: batch,
+    studentName: "Ali Raza",
+    courseName: "Computer Basics",
+    startDate: "2027-01-15",
+    endDate: "2027-04-14",
+    durationLabel: "12 weeks",
+    certificateNo: "TCA-CERT-2027-0001",
+    issueDate: "2027-04-15",
+  }, FORBIDDEN);
+
+  // Student sees criteria, but certificate is strictly null before admin issues
+  const beforeIssue = await as("cert1", "getMyCertificatesFn");
+  assert.equal(beforeIssue.length, 1);
+  assert.equal(beforeIssue[0].certificate, null);
+
+  // Admin issues certificate
+  await as("admin", "issueCertificateFn", {
+    enrollmentId: r1.enrollmentId,
+    studentId: r1.studentId,
+    batchId: batch,
+    studentName: "Ali Raza",
+    courseName: "Computer Basics",
+    startDate: "2027-01-15",
+    endDate: "2027-04-14",
+    durationLabel: "12 weeks",
+    certificateNo: "TCA-CERT-2027-0100",
+    issueDate: "2027-04-15",
+  });
+
+  // Student now receives exact certificate fields
+  const afterIssue = await as("cert1", "getMyCertificatesFn");
+  assert.equal(afterIssue[0].certificate.certificateNo, "TCA-CERT-2027-0100");
+  assert.equal(afterIssue[0].certificate.courseName, "Computer Basics");
+  assert.equal(afterIssue[0].certificate.issueDate, "2027-04-15");
+
+  // Duplicate certificate number rejected on another student
+  await refuse("admin", "issueCertificateFn", {
+    enrollmentId: r2.enrollmentId,
+    studentId: r2.studentId,
+    batchId: batch,
+    studentName: "Sara Khan",
+    courseName: "Computer Basics",
+    startDate: "2027-01-15",
+    endDate: "2027-04-14",
+    durationLabel: "12 weeks",
+    certificateNo: "TCA-CERT-2027-0100",
+    issueDate: "2027-04-15",
+  }, /already assigned/);
+
+  // Admin revokes certificate -> hidden from student again
+  await refuse("s1", "revokeCertificateFn", { certificateId: afterIssue[0].certificate.id }, FORBIDDEN);
+  await as("admin", "revokeCertificateFn", { certificateId: afterIssue[0].certificate.id });
+  const afterRevoke = await as("cert1", "getMyCertificatesFn");
+  assert.equal(afterRevoke[0].certificate, null);
+});

@@ -207,6 +207,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
     startsAt: string;
     hasStarted: boolean;
     adminNote: string | null;
+    certificateNo: string | null;
   }[] = [];
   if (studentIds.length > 0) {
     const enrRows = await dbQuery<{
@@ -223,15 +224,18 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       starts_at: string;
       has_started: number;
       admin_note: string | null;
+      certificate_no: string | null;
     }>(
       `SELECT be.id, be.application_no, be.batch_id, b.title AS batch_title, c.name AS class_name,
               b.fee_amount, be.status, be.payment_confirmed, be.payment_method, be.transaction_id,
               TIMESTAMP(b.start_date, b.start_time) AS starts_at,
               TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started,
-              be.admin_note
+              be.admin_note,
+              cert.certificate_no
        FROM batch_enrollments be
        JOIN batches b ON b.id = be.batch_id
        JOIN classes c ON c.id = b.class_id
+       LEFT JOIN certificates cert ON cert.batch_id = be.batch_id AND cert.student_id = be.student_id AND cert.status = 'issued'
        WHERE be.student_id IN (${marks(studentIds)})
        ORDER BY FIELD(be.status, 'pending', 'approved', 'rejected'), be.created_at DESC, be.id DESC`,
       studentIds,
@@ -250,6 +254,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       startsAt: r.starts_at,
       hasStarted: Boolean(Number(r.has_started)),
       adminNote: r.admin_note,
+      certificateNo: r.certificate_no,
     }));
     const [att] = await dbQuery<{ total: number; present_like: number }>(
       `SELECT COUNT(*) AS total, COALESCE(SUM(status IN ('present', 'late')), 0) AS present_like
@@ -273,16 +278,26 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
     comingSoonBatches: number;
     totalCourses: number;
     totalTeachers: number;
+    issuedCertificates: number;
   } | null = null;
   if (user.role === "admin") {
-    const [pendingEnrollments, openBatches, comingSoonBatches, totalCourses, totalTeachers] = await Promise.all([
-      count("SELECT COUNT(*) AS cnt FROM batch_enrollments WHERE status = 'pending'"),
-      count("SELECT COUNT(*) AS cnt FROM batches WHERE is_active = 1 AND (end_date IS NULL OR end_date >= CURDATE())"),
-      count("SELECT COUNT(*) AS cnt FROM batches WHERE is_active = 0"),
-      count("SELECT COUNT(*) AS cnt FROM classes"),
-      count("SELECT COUNT(*) AS cnt FROM users WHERE role = 'teacher' AND is_active = 1"),
-    ]);
-    adminStats = { pendingEnrollments, openBatches, comingSoonBatches, totalCourses, totalTeachers };
+    const [pendingEnrollments, openBatches, comingSoonBatches, totalCourses, totalTeachers, issuedCertificates] =
+      await Promise.all([
+        count("SELECT COUNT(*) AS cnt FROM batch_enrollments WHERE status = 'pending'"),
+        count("SELECT COUNT(*) AS cnt FROM batches WHERE is_active = 1 AND (end_date IS NULL OR end_date >= CURDATE())"),
+        count("SELECT COUNT(*) AS cnt FROM batches WHERE is_active = 0"),
+        count("SELECT COUNT(*) AS cnt FROM classes"),
+        count("SELECT COUNT(*) AS cnt FROM users WHERE role = 'teacher' AND is_active = 1"),
+        count("SELECT COUNT(*) AS cnt FROM certificates WHERE status = 'issued'"),
+      ]);
+    adminStats = {
+      pendingEnrollments,
+      openBatches,
+      comingSoonBatches,
+      totalCourses,
+      totalTeachers,
+      issuedCertificates,
+    };
   }
 
   return {
