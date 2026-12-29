@@ -1,6 +1,11 @@
 import mysql from "mysql2/promise";
 import { hashPassword } from "./password";
 import { ACADEMY_COURSES, REMOVED_SCHOOL_CLASSES } from "../academy-courses";
+import {
+  BASIC_COMPUTER_ASSIGNMENTS,
+  BASIC_COMPUTER_LESSONS,
+  BASIC_COMPUTER_WEEKS,
+} from "./basic-computer-curriculum";
 import schemaSql from "../../../database/schema.sql?raw";
 
 /** A failed query. Browsers get this short text; the details go to the server log only. */
@@ -136,20 +141,11 @@ const JAN15_DEFAULT_FEE = 15000;
 const JAN15_PAYMENT_INSTRUCTIONS =
   "Pay at Campus Office (P54 Usman Colony, Near Maqsooda Zia Hospital, Sargodha Road, Faisalabad) or contact WhatsApp +92 313 8272600 for JazzCash / EasyPaisa / Bank Account details. Your batch lectures will unlock as soon as the office confirms your fee payment.";
 
-const BASIC_IT_WEEKS: [weekNo: number, title: string, topics: string][] = [
-  [1, "Computer Fundamentals & Windows OS", "Hardware & Software Basics\nWindows Desktop, Settings & Shortcuts\nKeyboard & Mouse Productivity"],
-  [2, "File Management & Fast Touch Typing", "Folders, Drives & File Organization\nTouch Typing Finger Placement\nSpeed & Accuracy Drills"],
-  [3, "Microsoft Word — Document Formatting", "Word Interface, Fonts & Paragraphs\nHeaders, Footers & Page Layout\nUrdu & English Document Drafting"],
-  [4, "Microsoft Word — Tables, Reports & CVs", "Tables, Columns & SmartArt\nProfessional CV & Application Writing\nPDF Export & Printing Setup"],
-  [5, "Microsoft Excel — Spreadsheets & Formulas", "Workbooks, Cells & Formatting\nSUM, AVERAGE, COUNT, MIN & MAX\nMonthly Budget & Attendance Sheets"],
-  [6, "Microsoft Excel — Logic, Charts & Data", "IF, VLOOKUP & Conditional Formatting\nSorting, Filtering & Data Validation\nCharts, Graphs & Print Scaling"],
-  [7, "Microsoft PowerPoint — Presentations", "Slide Layouts, Themes & Typography\nTransitions, Animations & Visuals\nDelivering Clean Business Slides"],
-  [8, "Internet Research, Email & Online Safety", "Smart Web Search & Browsers\nProfessional Gmail Etiquette & Attachments\nPasswords, Privacy & Cyber Safety"],
-  [9, "Google Workspace & Cloud Tools", "Google Drive Storage & Sharing\nGoogle Docs, Sheets & Slides\nCreating Surveys with Google Forms"],
-  [10, "Office Productivity & Freelancing Intro", "Canva Basics for Office Graphics\nPDF Merging, Compression & Scanning\nIntro to Freelancing & Digital Careers"],
-  [11, "Practical Office Automation Project", "Complete Business Document Package\nExcel Reporting Dashboard Project\nFinal Presentation Deck"],
-  [12, "Revision, Final Assessment & Certification", "Full Course Review & Q&A\nFinal Practical & MCQ Test\nCourse Completion Certificate"],
-];
+const BASIC_IT_WEEKS: [weekNo: number, title: string, topics: string][] = BASIC_COMPUTER_WEEKS.map((w) => [
+  w.weekNo,
+  w.title,
+  w.topics,
+]);
 
 /** One-time rename so existing DB rows switch cleanly to "Basic Computer Course" without creating duplicates. */
 async function renameBasicComputerCourse(connection: mysql.PoolConnection): Promise<void> {
@@ -295,6 +291,129 @@ async function setBasicComputerMonthlyFee(connection: mysql.PoolConnection): Pro
   await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
 
+/** One-time curriculum seed: 12 weeks, 202 short video slots (links added later), and 12 assignments. */
+async function seedBasicComputerCurriculum(connection: mysql.PoolConnection): Promise<void> {
+  const migrationName = "seed_basic_computer_curriculum_v1";
+  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
+    [migrationName],
+  );
+  if (applied.length > 0) return;
+
+  const [subjectRows] = await connection.execute<mysql.RowDataPacket[]>(
+    `SELECT s.id, s.teacher_id
+     FROM subjects s
+     JOIN classes c ON c.id = s.class_id
+     WHERE LOWER(c.name) = LOWER(?)
+     ORDER BY s.id ASC
+     LIMIT 1`,
+    [BASIC_IT_TITLE],
+  );
+  const subject = subjectRows[0];
+  if (!subject) return;
+
+  const subjectId = Number(subject["id"]);
+  const assignedTeacherId = subject["teacher_id"] ? Number(subject["teacher_id"]) : 0;
+
+  let staffId = assignedTeacherId;
+  if (!staffId) {
+    const [staffRows] = await connection.execute<mysql.RowDataPacket[]>(
+      "SELECT id FROM users WHERE role IN ('admin', 'teacher') ORDER BY FIELD(role, 'admin', 'teacher'), id ASC LIMIT 1",
+    );
+    staffId = Number(staffRows[0]?.["id"] ?? 0);
+  }
+
+  // 1. Upsert all 12 course_weeks with exact PDF module titles & summaries
+  const weekIdByNo = new Map<number, number>();
+  for (const w of BASIC_COMPUTER_WEEKS) {
+    await connection.execute(
+      `INSERT INTO course_weeks (subject_id, week_no, title, topics)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE title = VALUES(title), topics = VALUES(topics)`,
+      [subjectId, w.weekNo, w.title, w.topics],
+    );
+  }
+  const [weekRows] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT id, week_no FROM course_weeks WHERE subject_id = ?",
+    [subjectId],
+  );
+  for (const r of weekRows) {
+    weekIdByNo.set(Number(r["week_no"]), Number(r["id"]));
+  }
+
+  // 2. Insert all 202 lectures (Video 0 to Video 201) if not already present
+  const [existingLessons] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT id, title FROM lessons WHERE subject_id = ?",
+    [subjectId],
+  );
+  const lessonIdByTitle = new Map<string, number>();
+  for (const r of existingLessons) {
+    lessonIdByTitle.set(String(r["title"]).trim().toLowerCase(), Number(r["id"]));
+  }
+
+  const lessonIdByVideoNo = new Map<number, number>();
+  for (const l of BASIC_COMPUTER_LESSONS) {
+    const key = l.title.trim().toLowerCase();
+    const existingId = lessonIdByTitle.get(key);
+    if (existingId) {
+      lessonIdByVideoNo.set(l.videoNo, existingId);
+      continue;
+    }
+    const weekId = weekIdByNo.get(l.weekNo) ?? null;
+    const [res] = await connection.execute(
+      `INSERT INTO lessons (subject_id, week_id, chapter_title, title, description, video_url, notes_url, duration_minutes, sort_order, created_by)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
+      [
+        subjectId,
+        weekId,
+        l.dayLabel,
+        l.title,
+        l.description,
+        l.durationMinutes,
+        l.videoNo + 1,
+        staffId || null,
+      ],
+    );
+    const insertedId = Number((res as mysql.ResultSetHeader).insertId);
+    lessonIdByTitle.set(key, insertedId);
+    lessonIdByVideoNo.set(l.videoNo, insertedId);
+  }
+
+  // 3. Insert all 12 assignments (Weeks 1–11 weekly + Week 12 Final Project)
+  if (staffId > 0) {
+    const [existingAssignments] = await connection.execute<mysql.RowDataPacket[]>(
+      "SELECT title FROM assignments WHERE subject_id = ?",
+      [subjectId],
+    );
+    const existingAssignmentTitles = new Set(
+      existingAssignments.map((r) => String(r["title"]).trim().toLowerCase()),
+    );
+    for (const a of BASIC_COMPUTER_ASSIGNMENTS) {
+      if (existingAssignmentTitles.has(a.title.trim().toLowerCase())) continue;
+      const weekId = weekIdByNo.get(a.weekNo) ?? null;
+      const lessonId = lessonIdByVideoNo.get(a.lessonVideoNo) ?? null;
+      await connection.execute(
+        `INSERT INTO assignments (subject_id, week_id, lesson_id, teacher_id, title, instructions, due_date, max_marks)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+        [subjectId, weekId, lessonId, staffId, a.title, a.instructions, a.maxMarks],
+      );
+    }
+  }
+
+  // 4. Update Batch 1 description to reflect the 202-video curriculum
+  await connection.execute(
+    `UPDATE batches b JOIN classes c ON c.id = b.class_id
+     SET b.description = ?
+     WHERE LOWER(c.name) = LOWER(?) AND b.title LIKE 'Batch 1%'`,
+    [
+      "12 weeks · 202 short topic-by-topic videos · 11 weekly assignments, 4 module quizzes & Final Project (Mera Computer Portfolio).",
+      BASIC_IT_TITLE,
+    ],
+  );
+
+  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
+}
+
 async function prepareDatabase(): Promise<void> {
   const connection = await getPool().getConnection();
   try {
@@ -374,6 +493,10 @@ async function prepareDatabase(): Promise<void> {
           [hashPassword(password), email],
         );
       }
+    }
+
+    if (process.env["NODE_ENV"] !== "test") {
+      await seedBasicComputerCurriculum(connection);
     }
   } finally {
     connection.release();

@@ -385,6 +385,7 @@ export const getLessonsFn = createServerFn({ method: "GET" })
       week_id: number | null;
       week_no: number | null;
       chapter_title: string;
+      day_label: string;
       title: string;
       description: string | null;
       video_url: string | null;
@@ -394,6 +395,7 @@ export const getLessonsFn = createServerFn({ method: "GET" })
       created_at: string;
     }>(
       `SELECT l.id, l.subject_id, l.week_id, w.week_no, COALESCE(w.title, l.chapter_title) AS chapter_title,
+              l.chapter_title AS day_label,
               l.title, l.description, l.video_url, l.notes_url, l.duration_minutes, l.sort_order, l.created_at
        FROM lessons l LEFT JOIN course_weeks w ON w.id = l.week_id
        WHERE l.subject_id = ?
@@ -455,6 +457,7 @@ export const getLessonsFn = createServerFn({ method: "GET" })
         subjectId: r.subject_id,
         weekId: r.week_id,
         chapterTitle: r.chapter_title,
+        dayLabel: r.day_label,
         title: r.title,
         description: r.description,
         videoUrl: isStaff ? r.video_url : null,
@@ -499,8 +502,10 @@ export const getOutlineFn = createServerFn({ method: "GET" })
         "SELECT id, week_no, title, topics FROM course_weeks WHERE subject_id = ? ORDER BY week_no",
         [subjectId],
       ),
-      dbQuery<Row & { duration_minutes: number }>(
-        `SELECT l.id, l.week_id, l.title, l.duration_minutes,
+      dbQuery<Row & { chapter_title: string; duration_minutes: number; has_video: number; has_notes: number }>(
+        `SELECT l.id, l.week_id, l.title, l.chapter_title, l.duration_minutes,
+                (l.video_url IS NOT NULL AND TRIM(l.video_url) != '') AS has_video,
+                (l.notes_url IS NOT NULL AND TRIM(l.notes_url) != '') AS has_notes,
                 EXISTS (SELECT 1 FROM lesson_progress p WHERE p.lesson_id = l.id AND p.student_id = ?) AS done
          FROM lessons l WHERE l.subject_id = ? ORDER BY l.sort_order, l.id`,
         [me, subjectId],
@@ -536,8 +541,11 @@ export const getOutlineFn = createServerFn({ method: "GET" })
         lessons: own(lessons).map((l) => ({
           id: l.id,
           title: l.title,
+          dayLabel: l.chapter_title,
           durationMinutes: Number(l.duration_minutes),
           completed: Boolean(Number(l.done)),
+          hasVideo: Boolean(Number(l.has_video)),
+          hasNotes: Boolean(Number(l.has_notes)),
         })),
         assignments: own(assignments).map((a) => ({
           id: a.id,

@@ -2,7 +2,21 @@ import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, Circle, ClipboardList, ExternalLink, FileText, Lock, Pencil, PlayCircle, Plus, Trash2 } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  ClipboardList,
+  ExternalLink,
+  FileText,
+  Link2,
+  Lock,
+  Pencil,
+  PlayCircle,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { LessonDiscussion } from "@/components/LessonDiscussion";
 import { ProtectedVideoPlayer } from "@/components/ProtectedVideoPlayer";
 import { SubmitWork } from "@/components/SubmitWork";
@@ -131,101 +145,228 @@ function CoursesPage() {
 function Outline({
   subject,
   lessonId,
+  canManage,
   onOpen,
   onEdit,
 }: {
   subject: SubjectItem;
   lessonId?: number;
+  canManage?: boolean;
   onOpen?: (lessonId: number) => void;
   onEdit?: (week: CourseWeek) => void;
 }) {
   const outline = useOutline(subject.id);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [initialized, setInitialized] = useState(false);
+
+  useEffect(() => {
+    const weeks = outline.data;
+    if (!weeks || weeks.length === 0) return;
+    if (!initialized) {
+      const target =
+        weeks.find((w) => w.lessons.some((l) => l.id === lessonId)) ??
+        weeks.find((w) => w.open) ??
+        weeks[0];
+      if (target) setExpanded(new Set([String(target.id ?? 0)]));
+      setInitialized(true);
+      return;
+    }
+    if (lessonId) {
+      const owner = weeks.find((w) => w.lessons.some((l) => l.id === lessonId));
+      if (owner) {
+        const key = String(owner.id ?? 0);
+        setExpanded((prev) => {
+          if (prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.add(key);
+          return next;
+        });
+      }
+    }
+  }, [outline.data, lessonId, initialized]);
+
   if (!outline.data) return null;
+
+  const toggleWeek = (key: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   return (
-    <div className="space-y-4">
-      {outline.data.map((week) => (
-        <section key={week.id ?? 0} className="lms-card min-w-0 space-y-2 p-4">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              {week.weekNo && <p className="text-xs font-bold text-academy-royal">Week {week.weekNo}</p>}
-              <h3 className="break-words font-display text-base font-bold text-academy-navy">{week.title}</h3>
-              {!week.open && (
-                <p className="mt-0.5 text-xs font-semibold text-amber-800">
-                  {week.opensAt ? `Opens on ${formatDateTimePK(week.opensAt)}` : "Locked"}
-                </p>
+    <div className="space-y-3">
+      {outline.data.map((week) => {
+        const key = String(week.id ?? 0);
+        const isOpen = expanded.has(key);
+        const totalVideos = week.lessons.length;
+        const totalMinutes = week.lessons.reduce((sum, l) => sum + (l.durationMinutes || 0), 0);
+        const linkedCount = week.lessons.filter((l) => l.hasVideo).length;
+        const allLinked = totalVideos > 0 && linkedCount === totalVideos;
+
+        // Group lessons consecutively by dayLabel so Start / Day 1..5 stay in exact sequence
+        const dayGroups: { label: string; items: CourseWeek["lessons"] }[] = [];
+        for (const l of week.lessons) {
+          const label = l.dayLabel && l.dayLabel.trim() && l.dayLabel !== "General" ? l.dayLabel.trim() : "";
+          const last = dayGroups.at(-1);
+          if (last && last.label === label) last.items.push(l);
+          else dayGroups.push({ label, items: [l] });
+        }
+
+        return (
+          <section key={key} className="lms-card min-w-0 overflow-hidden">
+            <div className="flex items-start justify-between gap-2 p-3.5 sm:p-4">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => toggleWeek(key)}
+                className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left"
+              >
+                {isOpen ? (
+                  <ChevronDown className="mt-0.5 size-4 shrink-0 text-academy-royal" />
+                ) : (
+                  <ChevronRight className="mt-0.5 size-4 shrink-0 text-slate-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {week.weekNo && <span className="text-xs font-bold text-academy-royal">Week {week.weekNo}</span>}
+                    {totalVideos > 0 && (
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        {totalVideos} {totalVideos === 1 ? "video" : "videos"}
+                        {totalMinutes > 0 ? ` · ${totalMinutes} min` : ""}
+                      </span>
+                    )}
+                    {canManage && totalVideos > 0 && (
+                      <span
+                        className={cn(
+                          "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                          allLinked ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800",
+                        )}
+                      >
+                        {linkedCount}/{totalVideos} linked
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="break-words font-display text-sm font-bold text-academy-navy sm:text-base">{week.title}</h3>
+                  {!week.open && (
+                    <p className="mt-0.5 text-xs font-semibold text-amber-800">
+                      {week.opensAt ? `Opens on ${formatDateTimePK(week.opensAt)}` : "Locked"}
+                    </p>
+                  )}
+                </div>
+              </button>
+              {!week.open ? (
+                <Lock className="mt-0.5 size-4 shrink-0 text-amber-600" aria-label="Locked" />
+              ) : (
+                onEdit &&
+                week.id !== null && (
+                  <button
+                    type="button"
+                    className={cn(plainBtn, "shrink-0")}
+                    aria-label={`Edit week ${week.weekNo}`}
+                    onClick={() => onEdit(week)}
+                  >
+                    <Pencil className="size-3.5" />
+                  </button>
+                )
               )}
             </div>
-            {!week.open ? (
-              <Lock className="size-4 shrink-0 text-amber-600" aria-label="Locked" />
-            ) : (
-              onEdit &&
-              week.id !== null && (
-                <button type="button" className={cn(plainBtn, "shrink-0")} aria-label={`Edit week ${week.weekNo}`} onClick={() => onEdit(week)}>
-                  <Pencil className="size-4" />
-                </button>
-              )
-            )}
-          </div>
-          {week.topics && (
-            <ul className="list-disc space-y-0.5 pl-5 text-sm text-slate-600">
-              {week.topics
-                .split("\n")
-                .filter((t) => t.trim())
-                .map((topic, i) => (
-                  <li key={i} className="break-words">
-                    {topic.trim()}
-                  </li>
+
+            {isOpen && (
+              <div className="space-y-2 border-t border-border bg-slate-50/40 p-3.5 sm:p-4">
+                {week.topics && (
+                  <ul className="mb-2 list-disc space-y-0.5 pl-5 text-xs text-slate-600">
+                    {week.topics
+                      .split("\n")
+                      .filter((t) => t.trim())
+                      .map((topic, i) => (
+                        <li key={i} className="break-words">
+                          {topic.trim()}
+                        </li>
+                      ))}
+                  </ul>
+                )}
+
+                {dayGroups.map((group, gi) => (
+                  <div key={`${gi}-${group.label}`} className="space-y-1.5">
+                    {group.label && (
+                      <p className="pt-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                        {group.label}
+                      </p>
+                    )}
+                    {group.items.map((l) =>
+                      week.open && onOpen ? (
+                        <button
+                          key={l.id}
+                          type="button"
+                          aria-pressed={l.id === lessonId}
+                          onClick={() => {
+                            onOpen(l.id);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                          className={cn(
+                            "flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-xl border bg-white px-3 py-2 text-left transition",
+                            l.id === lessonId
+                              ? "border-academy-royal bg-blue-50/80"
+                              : "border-border hover:bg-slate-50",
+                          )}
+                        >
+                          {l.completed ? (
+                            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-label="Done" />
+                          ) : canManage ? (
+                            l.hasVideo ? (
+                              <span className="size-2 shrink-0 rounded-full bg-emerald-500" aria-label="Video linked" />
+                            ) : (
+                              <Link2 className="size-3.5 shrink-0 text-amber-600" aria-label="No link yet" />
+                            )
+                          ) : (
+                            <PlayCircle className="size-4 shrink-0 text-academy-blue" />
+                          )}
+                          <ItemName title={l.title} note={l.durationMinutes > 0 ? `${l.durationMinutes} min` : ""} />
+                          {canManage && !l.hasVideo && (
+                            <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              Add link
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <LockedItem
+                          key={l.id}
+                          title={l.title}
+                          note={l.durationMinutes > 0 ? `${l.durationMinutes} min` : ""}
+                        />
+                      ),
+                    )}
+                  </div>
                 ))}
-            </ul>
-          )}
-          {week.lessons.map((l) =>
-            week.open && onOpen ? (
-              <button
-                key={l.id}
-                type="button"
-                aria-pressed={l.id === lessonId}
-                onClick={() => {
-                  onOpen(l.id);
-                  window.scrollTo({ top: 0, behavior: "smooth" });
-                }}
-                className={cn(
-                  "flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left",
-                  l.id === lessonId ? "border-academy-royal bg-blue-50/70" : "border-border hover:bg-slate-50",
-                )}
-              >
-                {l.completed ? (
-                  <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-label="Done" />
-                ) : (
-                  <PlayCircle className="size-4 shrink-0 text-academy-blue" />
-                )}
-                <ItemName title={l.title} note={l.durationMinutes > 0 ? `${l.durationMinutes} min` : ""} />
-              </button>
-            ) : (
-              <LockedItem key={l.id} title={l.title} note={l.durationMinutes > 0 ? `${l.durationMinutes} min` : ""} />
-            ),
-          )}
-          {week.assignments.map((a) => (
-            <WeekLink
-              key={`a${a.id}`}
-              to="/assignments"
-              open={week.open}
-              title={a.title}
-              note={
-                a.done
-                  ? "Assignment, handed in"
-                  : a.closed
-                    ? "Assignment, closed"
-                    : week.open && week.endsAt
-                      ? `Assignment, hand in before ${formatDateTimePK(week.endsAt)}`
-                      : "Assignment, for this week"
-              }
-            />
-          ))}
-          {week.quizzes.map((q) => (
-            <WeekLink key={`q${q.id}`} to="/quizzes" open={week.open} title={q.title} note={q.done ? "Quiz, taken" : "Quiz"} />
-          ))}
-        </section>
-      ))}
+
+                {week.assignments.map((a) => (
+                  <WeekLink
+                    key={`a${a.id}`}
+                    to="/assignments"
+                    open={week.open}
+                    title={a.title}
+                    note={
+                      a.done
+                        ? "Assignment, handed in"
+                        : a.closed
+                          ? "Assignment, closed"
+                          : week.open && week.endsAt
+                            ? `Assignment, hand in before ${formatDateTimePK(week.endsAt)}`
+                            : "Assignment, for this week"
+                    }
+                  />
+                ))}
+                {week.quizzes.map((q) => (
+                  <WeekLink key={`q${q.id}`} to="/quizzes" open={week.open} title={q.title} note={q.done ? "Quiz, taken" : "Quiz"} />
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -367,29 +508,83 @@ function Lectures({ subject }: { subject: SubjectItem }) {
     await queryClient.invalidateQueries({ queryKey: ["subjects"] });
   };
   const weeks = outline.data?.filter((w) => w.id !== null) ?? [];
+  const allLessons = lessons.data ?? [];
+  const totalCount = allLessons.length;
+  const linkedCount = allLessons.filter((l) => l.videoProvider !== "none").length;
+  const linkedPct = totalCount > 0 ? Math.round((linkedCount / totalCount) * 100) : 0;
+  const currentIdx = lesson ? allLessons.findIndex((l) => l.id === lesson.id) : -1;
+  const nextLesson = currentIdx >= 0 && currentIdx + 1 < allLessons.length ? allLessons[currentIdx + 1]! : null;
+  const editingIdx = editing && editing !== "new" ? allLessons.findIndex((l) => l.id === editing.id) : -1;
+  const nextEditingLesson =
+    editingIdx >= 0 && editingIdx + 1 < allLessons.length ? allLessons[editingIdx + 1]! : null;
+  const firstUnlinked = allLessons.find((l) => l.videoProvider === "none") ?? null;
 
   return (
     <>
       {canManage && (
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={primaryBtn} onClick={() => setWeek("new")}>
-            <Plus className="size-4" /> Add week
-          </button>
-          <button type="button" className={plainBtn} onClick={() => setEditing("new")}>
-            <Plus className="size-4" /> Add lecture
-          </button>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={primaryBtn} onClick={() => setWeek("new")}>
+              <Plus className="size-4" /> Add week
+            </button>
+            <button type="button" className={plainBtn} onClick={() => setEditing("new")}>
+              <Plus className="size-4" /> Add lecture
+            </button>
+            {firstUnlinked && (
+              <button
+                type="button"
+                className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 text-sm font-semibold text-amber-900 hover:bg-amber-100"
+                onClick={() => {
+                  setLessonId(firstUnlinked.id);
+                  setEditing(firstUnlinked);
+                }}
+              >
+                <Link2 className="size-4" /> Next unlinked video
+              </button>
+            )}
+          </div>
+          {totalCount > 0 && (
+            <div className="lms-card flex flex-col gap-2 p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-academy-navy">
+                  {weeks.length} {weeks.length === 1 ? "week" : "weeks"} · {linkedCount} / {totalCount} videos linked ({linkedPct}%)
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {linkedCount === totalCount
+                    ? "All lecture videos have links attached."
+                    : "Click any lecture with 'Add link' or use 'Next unlinked video' to paste YouTube/Vimeo/Drive links in sequence."}
+                </p>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 sm:w-56">
+                <div
+                  className={cn("h-full rounded-full transition-all", linkedCount === totalCount ? "bg-emerald-500" : "bg-academy-gold")}
+                  style={{ width: `${linkedPct}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
       )}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-3 lg:col-span-2">
           {lesson ? (
             <>
-              <Lecture key={lesson.id} lesson={lesson} onChange={reload} />
+              <Lecture
+                key={lesson.id}
+                lesson={lesson}
+                onChange={reload}
+                onAttachLink={canManage ? () => setEditing(lesson) : undefined}
+              />
               {canManage && (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button type="button" className={`${plainBtn} flex-1`} onClick={() => setEditing(lesson)}>
-                    <Pencil className="size-4" /> Edit
+                    <Pencil className="size-4" /> {lesson.videoProvider === "none" ? "Attach video / Edit" : "Edit"}
                   </button>
+                  {nextLesson && (
+                    <button type="button" className={`${plainBtn} flex-1`} onClick={() => setLessonId(nextLesson.id)}>
+                      Next lecture
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`${dangerBtn} flex-1`}
@@ -413,7 +608,7 @@ function Lectures({ subject }: { subject: SubjectItem }) {
             </div>
           )}
         </div>
-        <Outline subject={subject} lessonId={lesson?.id} onOpen={setLessonId} onEdit={canManage ? setWeek : undefined} />
+        <Outline subject={subject} lessonId={lesson?.id} canManage={canManage} onOpen={setLessonId} onEdit={canManage ? setWeek : undefined} />
       </div>
       {week && (
         <WeekDialog
@@ -426,9 +621,20 @@ function Lectures({ subject }: { subject: SubjectItem }) {
       )}
       {editing && (
         <LessonDialog
+          key={editing === "new" ? "new" : editing.id}
           subject={subject}
           weeks={weeks}
+          defaultWeekId={lesson?.weekId ?? weeks[0]?.id ?? null}
           lesson={editing === "new" ? null : editing}
+          nextLesson={nextEditingLesson}
+          onSaveAndNext={
+            nextEditingLesson
+              ? () => {
+                  setLessonId(nextEditingLesson.id);
+                  setEditing(nextEditingLesson);
+                }
+              : undefined
+          }
           onDone={reload}
           onClose={() => setEditing(null)}
         />
@@ -437,7 +643,15 @@ function Lectures({ subject }: { subject: SubjectItem }) {
   );
 }
 
-function Lecture({ lesson, onChange }: { lesson: LessonItem; onChange: () => Promise<void> }) {
+function Lecture({
+  lesson,
+  onChange,
+  onAttachLink,
+}: {
+  lesson: LessonItem;
+  onChange: () => Promise<void>;
+  onAttachLink?: () => void;
+}) {
   const { user } = Route.useRouteContext();
   const [showNotes, setShowNotes] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -453,6 +667,8 @@ function Lecture({ lesson, onChange }: { lesson: LessonItem; onChange: () => Pro
     await onChange();
     setBusy(false);
   }
+
+  const showDay = lesson.dayLabel && lesson.dayLabel.trim() && lesson.dayLabel !== "General";
 
   return (
     <div className="space-y-5">
@@ -482,13 +698,43 @@ function Lecture({ lesson, onChange }: { lesson: LessonItem; onChange: () => Pro
               </p>
             </div>
           ) : (
-            <p className="bg-academy-navy p-8 text-center text-sm text-white">This lecture has no video.</p>
+            <div className="flex aspect-video flex-col items-center justify-center gap-3 bg-academy-navy p-6 text-center text-white">
+              <div className="flex size-12 items-center justify-center rounded-2xl bg-white/10">
+                <Link2 className="size-6 text-academy-gold" />
+              </div>
+              {onAttachLink ? (
+                <>
+                  <div className="max-w-md space-y-1">
+                    <p className="font-display text-lg font-bold">Video link not attached yet</p>
+                    <p className="text-xs text-blue-100">
+                      Paste a YouTube (Unlisted), Vimeo, or Google Drive link to publish this lecture video.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onAttachLink}
+                    className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl bg-academy-gold px-4 text-sm font-bold text-academy-navy hover:brightness-95"
+                  >
+                    <Link2 className="size-4" /> Attach Video Link
+                  </button>
+                </>
+              ) : (
+                <div className="max-w-md space-y-1">
+                  <p className="font-display text-lg font-bold">Video coming soon</p>
+                  <p className="text-xs text-blue-100">Check back shortly once your instructor attaches this video.</p>
+                </div>
+              )}
+            </div>
           )}
         </div>
         <div className="space-y-4 p-4 sm:p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
-              <p className="break-words text-xs font-semibold text-academy-royal">{lesson.chapterTitle}</p>
+              <p className="break-words text-xs font-semibold text-academy-royal">
+                {lesson.chapterTitle}
+                {showDay ? ` · ${lesson.dayLabel}` : ""}
+                {lesson.durationMinutes > 0 ? ` · ${lesson.durationMinutes} min` : ""}
+              </p>
               <h2 className="break-words font-display text-xl font-bold text-academy-navy">{lesson.title}</h2>
               {lesson.description && (
                 <p className="mt-2 whitespace-pre-line break-words text-sm text-muted-foreground">{lesson.description}</p>
@@ -570,19 +816,25 @@ function LectureTask({ task, onChange }: { task: LessonAssignmentSummary; onChan
 function LessonDialog({
   subject,
   weeks,
+  defaultWeekId,
   lesson,
+  nextLesson,
+  onSaveAndNext,
   onDone,
   onClose,
 }: {
   subject: SubjectItem;
   weeks: CourseWeek[];
+  defaultWeekId?: number | null;
   lesson: LessonItem | null;
+  nextLesson?: LessonItem | null;
+  onSaveAndNext?: () => void;
   onDone: () => Promise<void>;
   onClose: () => void;
 }) {
   const [form, setForm] = useState({
-    // A new lecture usually belongs to the newest week
-    weekId: String((lesson ? lesson.weekId : weeks.at(-1)?.id) ?? ""),
+    // Default new lectures to active lecture's week or Week 1 instead of Week 12
+    weekId: String((lesson ? lesson.weekId : defaultWeekId ?? weeks[0]?.id) ?? ""),
     title: lesson?.title ?? "",
     description: lesson?.description ?? "",
     videoUrl: lesson?.videoUrl ?? "",
@@ -595,35 +847,38 @@ function LessonDialog({
   });
   const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
   const [busy, setBusy] = useState(false);
+
+  async function submitLesson(advance: boolean) {
+    setBusy(true);
+    const ok = await save(
+      () =>
+        saveLessonFn({
+          data: {
+            ...form,
+            id: lesson?.id,
+            subjectId: subject.id,
+            weekId: Number(form.weekId) || null,
+            durationMinutes: Number(form.durationMinutes),
+            inlineAssignmentMaxMarks: Number(form.inlineAssignmentMaxMarks),
+          },
+        }),
+      advance ? "Saved — moved to next lecture." : "Lecture saved.",
+      "The lecture could not be saved.",
+    );
+    if (ok) await onDone();
+    setBusy(false);
+    if (!ok) return;
+    if (advance && onSaveAndNext) onSaveAndNext();
+    else onClose();
+  }
+
   return (
-    <Modal title={lesson ? "Edit lecture" : `New lecture: ${subject.name}`} onClose={onClose}>
+    <Modal title={lesson ? `Edit lecture` : `New lecture: ${subject.name}`} onClose={onClose}>
       <form
         className="grid gap-4 sm:grid-cols-2"
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault();
-          if (!form.videoUrl.trim() && !form.notesUrl.trim()) {
-            toast.error("Add a video link or a notes link.");
-            return;
-          }
-          setBusy(true);
-          const ok = await save(
-            () =>
-              saveLessonFn({
-                data: {
-                  ...form,
-                  id: lesson?.id,
-                  subjectId: subject.id,
-                  weekId: Number(form.weekId) || null,
-                  durationMinutes: Number(form.durationMinutes),
-                  inlineAssignmentMaxMarks: Number(form.inlineAssignmentMaxMarks),
-                },
-              }),
-            "Lecture saved.",
-            "The lecture could not be saved.",
-          );
-          if (ok) await onDone();
-          setBusy(false);
-          if (ok) onClose();
+          void submitLesson(false);
         }}
       >
         <Field label="Week">
@@ -640,15 +895,22 @@ function LessonDialog({
           <input required maxLength={200} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
         </Field>
         <Field label="Video link (YouTube, Vimeo or Google Drive)">
-          <input inputMode="url" className={inputCls} value={form.videoUrl} onChange={(e) => set("videoUrl", e.target.value)} />
+          <input
+            autoFocus={Boolean(lesson)}
+            inputMode="url"
+            placeholder="https://youtu.be/..."
+            className={inputCls}
+            value={form.videoUrl}
+            onChange={(e) => set("videoUrl", e.target.value)}
+          />
         </Field>
         <Field label="Notes link (Google Drive or PDF)">
-          <input inputMode="url" className={inputCls} value={form.notesUrl} onChange={(e) => set("notesUrl", e.target.value)} />
+          <input inputMode="url" placeholder="https://drive.google.com/..." className={inputCls} value={form.notesUrl} onChange={(e) => set("notesUrl", e.target.value)} />
         </Field>
         <Field label="Minutes (optional)">
           <input type="number" min={0} max={1000} className={inputCls} value={form.durationMinutes} onChange={(e) => set("durationMinutes", e.target.value)} />
         </Field>
-        <Field label="Short summary (optional)">
+        <Field label="Short summary / student task (optional)">
           <input className={inputCls} value={form.description} onChange={(e) => set("description", e.target.value)} />
         </Field>
         {!lesson && (
@@ -676,9 +938,21 @@ function LessonDialog({
             )}
           </fieldset>
         )}
-        <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>
-          {busy ? "Saving…" : "Save lecture"}
-        </button>
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <button type="submit" disabled={busy} className={`${primaryBtn} flex-1`}>
+            {busy ? "Saving…" : "Save lecture"}
+          </button>
+          {lesson && nextLesson && onSaveAndNext && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void submitLesson(true)}
+              className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center rounded-xl bg-academy-gold px-4 text-sm font-bold text-academy-navy hover:brightness-95 disabled:opacity-60"
+            >
+              {busy ? "Saving…" : "Save & Next"}
+            </button>
+          )}
+        </div>
       </form>
     </Modal>
   );

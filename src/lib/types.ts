@@ -137,7 +137,15 @@ export interface CourseWeek {
   open: boolean;
   opensAt: string | null;
   endsAt: string | null;
-  lessons: { id: number; title: string; durationMinutes: number; completed: boolean }[];
+  lessons: {
+    id: number;
+    title: string;
+    dayLabel?: string;
+    durationMinutes: number;
+    completed: boolean;
+    hasVideo?: boolean;
+    hasNotes?: boolean;
+  }[];
   assignments: { id: number; title: string; done: boolean; closed: boolean }[];
   quizzes: { id: number; title: string; done: boolean }[];
 }
@@ -158,6 +166,7 @@ export interface LessonItem {
   subjectId: number;
   weekId: number | null;
   chapterTitle: string;
+  dayLabel?: string;
   title: string;
   description: string | null;
   // Raw videoUrl is only returned to Admin/Teacher for editing; students receive only embed info!
