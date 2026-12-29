@@ -410,6 +410,19 @@ export const getOpenBatchesFn = createServerFn({ method: "GET" }).handler(async 
   }));
 });
 
+/** Courses that do not currently have an open batch (shown as Coming Soon on /apply). */
+export const getComingSoonCoursesFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<{ id: number; name: string; stream: string }[]> => {
+    const rows = await dbQuery<{ id: number; name: string; stream: string }>(
+      `SELECT c.id, c.name, c.stream
+       FROM classes c
+       WHERE NOT EXISTS (SELECT 1 FROM batches b WHERE b.class_id = c.id AND ${OPEN_FOR_NEW})
+       ORDER BY c.stream ASC, c.name ASC`,
+    );
+    return rows.map((r) => ({ id: r.id, name: r.name, stream: r.stream }));
+  },
+);
+
 /** Payment instructions for an open batch when an applicant chooses to pay immediately on /apply. */
 export const getBatchPaymentInfoFn = createServerFn({ method: "GET" })
   .validator((data: { batchId: number }) => data)

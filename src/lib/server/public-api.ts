@@ -53,7 +53,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
 
   try {
     if (path === "/api/public/catalog" && request.method === "GET") {
-      const [classRows, batchRows] = await Promise.all([
+      const [classRows, batchRows, comingSoonRows] = await Promise.all([
         dbQuery<{ id: number; name: string; stream: string; session_year: string }>(
           "SELECT id, name, stream, session_year FROM classes ORDER BY stream ASC, name ASC",
         ),
@@ -77,6 +77,12 @@ export async function handlePublicApi(request: Request): Promise<Response> {
            FROM batches b JOIN classes c ON c.id = b.class_id
            WHERE ${OPEN_FOR_NEW}
            ORDER BY starts_at ASC, b.id ASC`,
+        ),
+        dbQuery<{ id: number; name: string; stream: string }>(
+          `SELECT c.id, c.name, c.stream
+           FROM classes c
+           WHERE NOT EXISTS (SELECT 1 FROM batches b WHERE b.class_id = c.id AND ${OPEN_FOR_NEW})
+           ORDER BY c.stream ASC, c.name ASC`,
         ),
       ]);
 
@@ -108,6 +114,11 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           endDate: b.end_date,
           description: b.description,
           paymentInstructions: b.payment_instructions,
+        })),
+        comingSoonCourses: comingSoonRows.map((c) => ({
+          id: c.id,
+          name: c.name,
+          stream: c.stream,
         })),
       });
     }

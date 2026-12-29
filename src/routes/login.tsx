@@ -123,6 +123,21 @@ function LoginPage() {
               </p>
             </div>
 
+            <Link
+              to="/apply"
+              className="block rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-900 transition hover:bg-emerald-100"
+            >
+              <span className="inline-block rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                Batch 1 • 15 Jan 2027
+              </span>
+              <span className="mt-1 block font-bold">
+                Computer Basic Course (3 Months) — Admissions Open!
+              </span>
+              <span className="block text-[11px] text-emerald-800">
+                Tap here to enroll now. Other courses are Coming Soon.
+              </span>
+            </Link>
+
             {error && (
               <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">
                 {error}

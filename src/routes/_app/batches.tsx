@@ -109,6 +109,17 @@ function BatchesPage() {
                           {batchDurationLabel(b.startDate, b.endDate)}
                         </span>
                       )}
+                      {isAdmin && (
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            b.isActive
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {b.isActive ? "Open for Enrollment" : "Coming Soon (Closed)"}
+                        </span>
+                      )}
                     </div>
                     <span className="font-display text-base font-bold text-academy-navy">
                       {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
@@ -155,7 +166,7 @@ function BatchesPage() {
                         await queryClient.invalidateQueries({ queryKey: ["batches"] });
                       }}
                     >
-                      {b.isActive ? "Close for new students" : "Open again"}
+                      {b.isActive ? "Mark Coming Soon (Close)" : "Open for Enrollment"}
                     </button>
                   </div>
                 )}

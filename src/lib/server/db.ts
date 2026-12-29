@@ -167,7 +167,129 @@ async function prepareDatabase(): Promise<void> {
 
     if (process.env["NODE_ENV"] !== "test") {
       await syncAcademyCourses(connection);
+      await seedJan15LaunchBatches(connection);
     }
+
+const BASIC_IT_TITLE = "Basic IT & Computer Courses";
+const JAN15_START_DATE = "2027-01-15";
+const JAN15_START_TIME = "16:00:00";
+const JAN15_END_DATE = "2027-04-14";
+const JAN15_DEFAULT_FEE = 15000;
+const JAN15_PAYMENT_INSTRUCTIONS =
+  "Pay at Campus Office (P54 Usman Colony, Near Maqsooda Zia Hospital, Sargodha Road, Faisalabad) or contact WhatsApp +92 313 8272600 for JazzCash / EasyPaisa / Bank Account details. Your batch lectures will unlock as soon as the office confirms your fee payment.";
+
+const BASIC_IT_WEEKS: [weekNo: number, title: string, topics: string][] = [
+  [1, "Computer Fundamentals & Windows OS", "Hardware & Software Basics\nWindows Desktop, Settings & Shortcuts\nKeyboard & Mouse Productivity"],
+  [2, "File Management & Fast Touch Typing", "Folders, Drives & File Organization\nTouch Typing Finger Placement\nSpeed & Accuracy Drills"],
+  [3, "Microsoft Word — Document Formatting", "Word Interface, Fonts & Paragraphs\nHeaders, Footers & Page Layout\nUrdu & English Document Drafting"],
+  [4, "Microsoft Word — Tables, Reports & CVs", "Tables, Columns & SmartArt\nProfessional CV & Application Writing\nPDF Export & Printing Setup"],
+  [5, "Microsoft Excel — Spreadsheets & Formulas", "Workbooks, Cells & Formatting\nSUM, AVERAGE, COUNT, MIN & MAX\nMonthly Budget & Attendance Sheets"],
+  [6, "Microsoft Excel — Logic, Charts & Data", "IF, VLOOKUP & Conditional Formatting\nSorting, Filtering & Data Validation\nCharts, Graphs & Print Scaling"],
+  [7, "Microsoft PowerPoint — Presentations", "Slide Layouts, Themes & Typography\nTransitions, Animations & Visuals\nDelivering Clean Business Slides"],
+  [8, "Internet Research, Email & Online Safety", "Smart Web Search & Browsers\nProfessional Gmail Etiquette & Attachments\nPasswords, Privacy & Cyber Safety"],
+  [9, "Google Workspace & Cloud Tools", "Google Drive Storage & Sharing\nGoogle Docs, Sheets & Slides\nCreating Surveys with Google Forms"],
+  [10, "Office Productivity & Freelancing Intro", "Canva Basics for Office Graphics\nPDF Merging, Compression & Scanning\nIntro to Freelancing & Digital Careers"],
+  [11, "Practical Office Automation Project", "Complete Business Document Package\nExcel Reporting Dashboard Project\nFinal Presentation Deck"],
+  [12, "Revision, Final Assessment & Certification", "Full Course Review & Q&A\nFinal Practical & MCQ Test\nCourse Completion Certificate"],
+];
+
+/** One-time launch setup: Batch 1 of Computer Basic Course opens 15 Jan 2027; all other courses are Coming Soon. */
+async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise<void> {
+  const migrationName = "seed_jan15_launch_batches_v1";
+  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
+    [migrationName],
+  );
+  if (applied.length > 0) return;
+
+  // A. Close legacy Digital Skills batch so only Computer Basic Course (15 Jan) is open.
+  await connection.execute(
+    `UPDATE batches b JOIN classes c ON c.id = b.class_id
+     SET b.is_active = 0
+     WHERE LOWER(c.name) = LOWER('Digital Skills & Online Business Course')`,
+  );
+
+  // B. Launch Computer Basic Course (Basic IT & Computer Courses) — Batch 1 OPEN on 15 Jan 2027.
+  const [basicRows] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT id FROM classes WHERE LOWER(name) = LOWER(?) LIMIT 1",
+    [BASIC_IT_TITLE],
+  );
+  const basicItClassId = basicRows[0] ? Number(basicRows[0]["id"]) : 0;
+
+  if (basicItClassId > 0) {
+    await connection.execute(
+      "UPDATE classes SET start_date = ?, end_date = ?, session_year = 'Jan 2027 - Apr 2027' WHERE id = ?",
+      [JAN15_START_DATE, JAN15_END_DATE, basicItClassId],
+    );
+
+    const [existingBasicBatch] = await connection.execute<mysql.RowDataPacket[]>(
+      "SELECT id FROM batches WHERE class_id = ? LIMIT 1",
+      [basicItClassId],
+    );
+    if (existingBasicBatch.length === 0) {
+      await connection.execute(
+        `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [
+          "Batch 1 — Computer Basic Course (3 Months)",
+          basicItClassId,
+          JAN15_DEFAULT_FEE,
+          JAN15_START_DATE,
+          JAN15_START_TIME,
+          JAN15_END_DATE,
+          "First official 3-Month Computer Basic Course batch starting 15 Jan 2027. Covers Windows OS, Touch Typing, MS Word, MS Excel, MS PowerPoint, Internet Safety & Google Workspace.",
+          JAN15_PAYMENT_INSTRUCTIONS,
+        ],
+      );
+    }
+
+    const [basicSubs] = await connection.execute<mysql.RowDataPacket[]>(
+      "SELECT id FROM subjects WHERE class_id = ? LIMIT 1",
+      [basicItClassId],
+    );
+    const basicSubjectId = basicSubs[0] ? Number(basicSubs[0]["id"]) : 0;
+    if (basicSubjectId > 0) {
+      const [weekCountRows] = await connection.execute<mysql.RowDataPacket[]>(
+        "SELECT COUNT(*) AS cnt FROM course_weeks WHERE subject_id = ?",
+        [basicSubjectId],
+      );
+      if (Number(weekCountRows[0]?.["cnt"] ?? 0) === 0) {
+        for (const [weekNo, title, topics] of BASIC_IT_WEEKS) {
+          await connection.execute(
+            "INSERT IGNORE INTO course_weeks (subject_id, week_no, title, topics) VALUES (?, ?, ?, ?)",
+            [basicSubjectId, weekNo, title, topics],
+          );
+        }
+      }
+    }
+  }
+
+  // C. Create Coming Soon Batch 1 (is_active = 0) for every other course without a batch.
+  const [otherClasses] = await connection.execute<mysql.RowDataPacket[]>(
+    `SELECT c.id FROM classes c
+     WHERE c.id != ?
+       AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.class_id = c.id)`,
+    [basicItClassId],
+  );
+  for (const row of otherClasses) {
+    await connection.execute(
+      `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      [
+        "Batch 1 — Coming Soon",
+        Number(row["id"]),
+        JAN15_DEFAULT_FEE,
+        JAN15_START_DATE,
+        JAN15_START_TIME,
+        JAN15_END_DATE,
+        "Upcoming 3-Month batch — enrollment opening soon.",
+        JAN15_PAYMENT_INSTRUCTIONS,
+      ],
+    );
+  }
+
+  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
+}
 
     const email = (process.env["ADMIN_EMAIL"] || "").trim().toLowerCase();
     const password = process.env["ADMIN_PASSWORD"] || "";

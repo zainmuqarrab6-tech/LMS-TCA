@@ -9,6 +9,7 @@ import {
   applyFn,
   enrollExistingStudentFn,
   getBatchPaymentInfoFn,
+  getComingSoonCoursesFn,
   getOpenBatchesFn,
   type PublicBatch,
 } from "@/lib/batch-fns";
@@ -82,6 +83,7 @@ function ApplyPage() {
   const [busy, setBusy] = useState(false);
 
   const batches = useQuery({ queryKey: ["open-batches"], queryFn: () => getOpenBatchesFn() });
+  const comingSoon = useQuery({ queryKey: ["coming-soon-courses"], queryFn: () => getComingSoonCoursesFn() });
 
   // Read course/name/phone from hash or search query.
   useEffect(() => {
@@ -356,8 +358,15 @@ function ApplyPage() {
                         />
                         <span className="min-w-0 flex-1 space-y-1">
                           <span className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="break-words font-display text-base font-bold text-academy-navy">
-                              {b.title}
+                            <span className="flex flex-wrap items-center gap-2">
+                              <span className="break-words font-display text-base font-bold text-academy-navy">
+                                {b.title}
+                              </span>
+                              {b.startsAt.startsWith("2027-01-15") && (
+                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                                  Batch 1 Launching 15 Jan 2027
+                                </span>
+                              )}
                             </span>
                             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-academy-navy">
                               {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
@@ -391,6 +400,33 @@ function ApplyPage() {
                     Next: Student Profile <ArrowRight className="size-4" />
                   </button>
                 </div>
+
+                {Boolean(comingSoon.data?.length) && (
+                  <div className="space-y-3 border-t border-border pt-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-academy-navy">Coming Soon Courses</h3>
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                        Opening Soon
+                      </span>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {comingSoon.data?.map((c) => (
+                        <div
+                          key={c.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-slate-50/70 px-3.5 py-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-800">{c.name}</p>
+                            <p className="text-[11px] text-muted-foreground">{c.stream}</p>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            Coming Soon
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
