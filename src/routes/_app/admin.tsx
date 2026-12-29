@@ -35,7 +35,7 @@ import {
   syncAcademyCoursesFn,
 } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
-import { formatCurrencyPKR, formatDatePK, formatDateTimePK, sessionEnd, todayPK } from "@/lib/utils";
+import { formatDatePK, formatDateTimePK, formatFeePKR, sessionEnd, todayPK } from "@/lib/utils";
 import {
   COURSE_TYPES,
   type BatchItem,
@@ -248,7 +248,8 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
   const [teacherId, setTeacherId] = useState(group?.teacherId ? String(group.teacherId) : "");
   const [createBatchNow, setCreateBatchNow] = useState(false);
   const [batchTitle, setBatchTitle] = useState("");
-  const [batchFee, setBatchFee] = useState("15000");
+  const [batchFee, setBatchFee] = useState("1500");
+  const [batchFeePeriod, setBatchFeePeriod] = useState<"monthly" | "total">("monthly");
   const [batchStartTime, setBatchStartTime] = useState("16:00");
   const [batchOpen, setBatchOpen] = useState(true);
 
@@ -279,6 +280,7 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
                       ? {
                           title: batchTitle || undefined,
                           feeAmount: Number(batchFee) || 0,
+                          feePeriod: batchFeePeriod,
                           startTime: batchStartTime,
                           isActive: batchOpen,
                         }
@@ -362,6 +364,16 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
                     value={batchFee}
                     onChange={(e) => setBatchFee(e.target.value)}
                   />
+                </Field>
+                <Field label="Fee Billing">
+                  <select
+                    className={inputCls}
+                    value={batchFeePeriod}
+                    onChange={(e) => setBatchFeePeriod(e.target.value === "monthly" ? "monthly" : "total")}
+                  >
+                    <option value="monthly">Per Month</option>
+                    <option value="total">Full Course</option>
+                  </select>
                 </Field>
                 <Field label="Start time">
                   <input
@@ -475,7 +487,7 @@ function BatchesAdmin() {
                     {b.isActive ? "Open for Enrollment" : "Coming Soon"}
                   </span>
                   <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-academy-navy">
-                    {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
+                    {formatFeePKR(b.feeAmount, b.feePeriod)}
                   </span>
                 </div>
                 <p className="text-xs font-medium text-academy-royal">
@@ -527,7 +539,8 @@ function BatchAdminDialog({ batch, onClose }: { batch: BatchItem | null; onClose
   const [form, setForm] = useState({
     title: batch?.title ?? "",
     classId: batch ? String(batch.classId) : "",
-    feeAmount: batch ? String(batch.feeAmount) : "15000",
+    feeAmount: batch ? String(batch.feeAmount) : "1500",
+    feePeriod: (batch?.feePeriod ?? "monthly") as "monthly" | "total",
     startDate: initialStart,
     startTime: batch?.startTime ?? "16:00",
     endDate: batch?.endDate ?? sessionEnd(initialStart, 3),
@@ -595,6 +608,16 @@ function BatchAdminDialog({ batch, onClose }: { batch: BatchItem | null; onClose
         </Field>
         <Field label="Fee in PKR (0 = Free)">
           <input required type="number" min={0} className={inputCls} value={form.feeAmount} onChange={(e) => set("feeAmount", e.target.value)} />
+        </Field>
+        <Field label="Fee Billing">
+          <select
+            className={inputCls}
+            value={form.feePeriod}
+            onChange={(e) => set("feePeriod", e.target.value === "monthly" ? "monthly" : "total")}
+          >
+            <option value="monthly">Per Month</option>
+            <option value="total">Full Course</option>
+          </select>
         </Field>
         <Field label="Enrollment status">
           <select

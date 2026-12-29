@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS batches (
   title VARCHAR(160) NOT NULL,
   class_id INT NOT NULL,
   fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+  fee_period VARCHAR(20) NOT NULL DEFAULT 'total',
   start_date DATE NOT NULL,
   start_time TIME NOT NULL DEFAULT '00:00:00',
   end_date DATE NULL,

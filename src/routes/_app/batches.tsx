@@ -16,7 +16,7 @@ import {
   setBatchActiveFn,
 } from "@/lib/batch-fns";
 import { getClassesFn } from "@/lib/lms-fns";
-import { formatCurrencyPKR, formatDatePK, formatDateTimePK, readFile, saveFile, sessionEnd, todayPK } from "@/lib/utils";
+import { formatCurrencyPKR, formatDatePK, formatDateTimePK, formatFeePKR, readFile, saveFile, sessionEnd, todayPK } from "@/lib/utils";
 import { NOT_PAID } from "@/lib/types";
 import type { BatchEnrollmentAdminRow, BatchItem } from "@/lib/types";
 
@@ -124,7 +124,7 @@ function BatchesPage() {
                       )}
                     </div>
                     <span className="font-display text-base font-bold text-academy-navy">
-                      {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
+                      {formatFeePKR(b.feeAmount, b.feePeriod)}
                     </span>
                   </div>
                   <h3 className="break-words font-display text-lg font-bold text-academy-navy">{b.title}</h3>
@@ -310,7 +310,7 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
         }}
       >
         <p className="text-sm">
-          Fee: <strong>{formatCurrencyPKR(batch.feeAmount)}</strong>
+          Fee: <strong>{formatFeePKR(batch.feeAmount, batch.feePeriod)}</strong>
         </p>
         <PaymentAccountsCard
           settings={paymentSettings.data}
@@ -548,7 +548,7 @@ function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; 
         {request.paymentMethod === NOT_PAID ? (
           <p className="break-words text-sm">
             <strong>{request.className} — {request.batchTitle}</strong>: no online payment was submitted yet. Confirm
-            only if the campus office has received the fee of <strong>{formatCurrencyPKR(request.feeAmount)}</strong>.
+            only if the campus office has received the fee of <strong>{formatFeePKR(request.feeAmount, request.feePeriod)}</strong>.
           </p>
         ) : (
           <p className="break-words text-sm">
@@ -581,6 +581,7 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
     title: batch?.title ?? "",
     classId: batch ? String(batch.classId) : "",
     feeAmount: batch ? String(batch.feeAmount) : "",
+    feePeriod: (batch?.feePeriod ?? "monthly") as "monthly" | "total",
     startDate: initialStart,
     startTime: batch?.startTime ?? "16:00",
     endDate: batch?.endDate ?? sessionEnd(initialStart, 3),
@@ -646,6 +647,16 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
       </Field>
       <Field label="Fee in rupees (0 is free)">
         <input required type="number" min={0} className={inputCls} value={form.feeAmount} onChange={(e) => set("feeAmount", e.target.value)} />
+      </Field>
+      <Field label="Fee Billing">
+        <select
+          className={inputCls}
+          value={form.feePeriod}
+          onChange={(e) => set("feePeriod", e.target.value === "monthly" ? "monthly" : "total")}
+        >
+          <option value="monthly">Per Month</option>
+          <option value="total">Full Course</option>
+        </select>
       </Field>
       <Field label="Short description (optional)">
         <input className={inputCls} value={form.description} onChange={(e) => set("description", e.target.value)} />

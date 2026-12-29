@@ -64,6 +64,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["announcements", "batch_id", "INT NULL"],
   ["doubt_threads", "lesson_id", "INT NULL"],
   ["certificates", "instructor_name", "VARCHAR(120) NULL"],
+  ["batches", "fee_period", "VARCHAR(20) NOT NULL DEFAULT 'total'"],
 ];
 
 /** Ensures only the 10 skill courses (3 Months / 6 Months) exist in classes + subjects, and removes unused school classes. */
@@ -213,12 +214,11 @@ async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise
     );
     if (existingBasicBatch.length === 0) {
       await connection.execute(
-        `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        `INSERT INTO batches (title, class_id, fee_amount, fee_period, start_date, start_time, end_date, description, payment_instructions, is_active)
+         VALUES (?, ?, 1500, 'monthly', ?, ?, ?, ?, ?, 1)`,
         [
           "Batch 1 — Basic Computer Course (3 Months)",
           basicItClassId,
-          JAN15_DEFAULT_FEE,
           JAN15_START_DATE,
           JAN15_START_TIME,
           JAN15_END_DATE,
@@ -276,6 +276,23 @@ async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise
   await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
 
+/** One-time update: Basic Computer Course fee is Rs. 1,500 per month. */
+async function setBasicComputerMonthlyFee(connection: mysql.PoolConnection): Promise<void> {
+  const migrationName = "set_basic_computer_monthly_fee_v1";
+  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
+    [migrationName],
+  );
+  if (applied.length > 0) return;
+
+  await connection.execute(
+    `UPDATE batches b JOIN classes c ON c.id = b.class_id
+     SET b.fee_amount = 1500, b.fee_period = 'monthly'
+     WHERE LOWER(c.name) = LOWER('Basic Computer Course')`,
+  );
+  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
+}
+
 async function prepareDatabase(): Promise<void> {
   const connection = await getPool().getConnection();
   try {
@@ -327,6 +344,7 @@ async function prepareDatabase(): Promise<void> {
       await renameBasicComputerCourse(connection);
       await syncAcademyCourses(connection);
       await seedJan15LaunchBatches(connection);
+      await setBasicComputerMonthlyFee(connection);
     }
 
     const email = (process.env["ADMIN_EMAIL"] || "").trim().toLowerCase();

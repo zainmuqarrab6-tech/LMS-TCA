@@ -15,7 +15,7 @@ import {
   type PublicBatch,
 } from "@/lib/batch-fns";
 import { COURSE_TYPES } from "@/lib/types";
-import { cn, formatCurrencyPKR, formatDatePK, formatDateTimePK, readFile } from "@/lib/utils";
+import { cn, formatDatePK, formatDateTimePK, formatFeePKR, readFile } from "@/lib/utils";
 
 export const Route = createFileRoute("/apply")({
   head: () => ({ meta: [{ title: "Apply & Enroll: The Century Academy LMS" }] }),
@@ -377,7 +377,7 @@ function ApplyPage() {
                               )}
                             </span>
                             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-academy-navy">
-                              {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
+                              {formatFeePKR(b.feeAmount, b.feePeriod)}
                             </span>
                           </span>
                           <span className="block break-words text-xs font-semibold text-academy-royal">
@@ -577,7 +577,7 @@ function ApplyPage() {
                       <p className="mt-0.5 text-xs leading-relaxed">
                         Your LMS account becomes active right away so you can track your application. However,{" "}
                         <strong>{chosenBatch?.title}</strong> and its lectures remain strictly locked until our office
-                        confirms your fee of <strong>{formatCurrencyPKR(chosenBatch?.feeAmount ?? 0)}</strong>.
+                        confirms your fee of <strong>{formatFeePKR(chosenBatch?.feeAmount ?? 0, chosenBatch?.feePeriod)}</strong>.
                       </p>
                     </div>
                   </div>

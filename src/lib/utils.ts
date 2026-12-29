@@ -175,6 +175,15 @@ export function formatCurrencyPKR(amount: number | string | null | undefined): s
   return `Rs. ${num.toLocaleString("en-PK")}`;
 }
 
+export function formatFeePKR(
+  amount: number | string | null | undefined,
+  period?: "monthly" | "total" | string | null,
+): string {
+  const num = Number(amount ?? 0);
+  if (num <= 0) return "Free";
+  return period === "monthly" ? `${formatCurrencyPKR(num)} / month` : formatCurrencyPKR(num);
+}
+
 export function initials(name: string | null | undefined): string {
   if (!name) return "TC";
   return name

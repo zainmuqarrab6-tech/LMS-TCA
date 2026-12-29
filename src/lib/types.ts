@@ -36,6 +36,8 @@ export interface ClassGroup {
   studentCount?: number;
 }
 
+export type FeePeriod = "monthly" | "total";
+
 export interface BatchItem {
   id: number;
   title: string;
@@ -44,6 +46,7 @@ export interface BatchItem {
   stream: AcademicStream;
   teacherName?: string | null;
   feeAmount: number;
+  feePeriod?: FeePeriod;
   startDate: string;
   /** "16:00" */
   startTime: string;
@@ -78,6 +81,7 @@ export interface BatchEnrollmentAdminRow {
   className: string;
   teacherName: string | null;
   feeAmount: number;
+  feePeriod?: FeePeriod;
   studentId: number;
   studentName: string;
   studentEmail: string;

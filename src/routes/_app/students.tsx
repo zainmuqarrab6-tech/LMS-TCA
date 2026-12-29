@@ -15,7 +15,7 @@ import {
 import { getClassesFn } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
 import { NOT_PAID, type BatchEnrollmentAdminRow } from "@/lib/types";
-import { formatCurrencyPKR, formatDatePK, formatDateTimePK, saveFile } from "@/lib/utils";
+import { formatCurrencyPKR, formatDatePK, formatDateTimePK, formatFeePKR, saveFile } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/students")({
   beforeLoad: ({ context }) => {
@@ -312,7 +312,7 @@ function ReviewEnrollmentModal({ request, onClose }: { request: BatchEnrollmentA
               {request.className} — {request.batchTitle}
             </strong>
             : no online payment submitted yet. Confirm only if the office received{" "}
-            <strong>{formatCurrencyPKR(request.feeAmount)}</strong>.
+            <strong>{formatFeePKR(request.feeAmount, request.feePeriod)}</strong>.
           </p>
         ) : (
           <p className="break-words text-sm">
@@ -512,14 +512,14 @@ function AddDialog({ student, onClose }: { student: DirectoryUser | null; onClos
         </Field>
         {batch && (
           <p className="text-xs text-muted-foreground sm:col-span-2">
-            {batch.className}, from {formatDatePK(batch.startDate)}, {batch.feeAmount > 0 ? `fee ${formatCurrencyPKR(batch.feeAmount)}` : "free"}
+            {batch.className}, from {formatDatePK(batch.startDate)}, {formatFeePKR(batch.feeAmount, batch.feePeriod)}
             {batch.teacherName ? ` • Assigned teacher: ${batch.teacherName}` : " • No teacher assigned yet"}
           </p>
         )}
         {batch && batch.feeAmount > 0 && (
           <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm sm:col-span-2">
             <input type="checkbox" className="size-5 shrink-0" checked={feeReceived} onChange={(e) => setFeeReceived(e.target.checked)} />
-            The full fee of {formatCurrencyPKR(batch.feeAmount)} has been received at the office
+            The fee of {formatFeePKR(batch.feeAmount, batch.feePeriod)} has been received at the office
           </label>
         )}
         <button type="submit" disabled={busy} className={`${primaryBtn} sm:col-span-2`}>

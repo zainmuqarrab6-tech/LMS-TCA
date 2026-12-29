@@ -114,6 +114,7 @@ export const saveClassFn = createServerFn({ method: "POST" })
       createBatch?: {
         title?: string;
         feeAmount: number;
+        feePeriod?: "monthly" | "total";
         startTime?: string;
         isActive?: boolean;
       } | null;
@@ -160,6 +161,7 @@ export const saveClassFn = createServerFn({ method: "POST" })
       }
       const batchInput = data.createBatch;
       const batchFee = batchInput ? input.number(batchInput.feeAmount, "Fee", 0, 10_000_000) : 0;
+      const batchFeePeriod = batchInput?.feePeriod === "monthly" ? "monthly" : "total";
       const batchTime = batchInput ? input.time(batchInput.startTime || "16:00", "Start time") : "16:00:00";
       const batchStartDate = start || todayPK();
       const batchTitle = batchInput
@@ -183,9 +185,9 @@ export const saveClassFn = createServerFn({ method: "POST" })
         }
         if (batchInput) {
           await dbExec(
-            `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
-             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-            [batchTitle, res.insertId, batchFee, batchStartDate, batchTime, end, `${name} — Batch 1`, batchActive],
+            `INSERT INTO batches (title, class_id, fee_amount, fee_period, start_date, start_time, end_date, description, payment_instructions, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+            [batchTitle, res.insertId, batchFee, batchFeePeriod, batchStartDate, batchTime, end, `${name} — Batch 1`, batchActive],
             tx,
           );
         }

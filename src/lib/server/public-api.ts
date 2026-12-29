@@ -66,6 +66,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           stream: string;
           teacher_name: string | null;
           fee_amount: string;
+          fee_period: string;
           start_date: string;
           start_time: string;
           starts_at: string;
@@ -77,7 +78,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
                   (SELECT u2.name FROM subjects s2 JOIN users u2 ON u2.id = s2.teacher_id
                    WHERE s2.class_id = b.class_id AND s2.teacher_id IS NOT NULL
                    ORDER BY s2.id ASC LIMIT 1) AS teacher_name,
-                  b.fee_amount,
+                  b.fee_amount, b.fee_period,
                   b.start_date, b.start_time, TIMESTAMP(b.start_date, b.start_time) AS starts_at,
                   b.end_date, b.description, b.payment_instructions
            FROM batches b JOIN classes c ON c.id = b.class_id
@@ -118,6 +119,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           stream: b.stream,
           teacherName: b.teacher_name,
           feeAmount: Number(b.fee_amount),
+          feePeriod: b.fee_period === "monthly" ? "monthly" : "total",
           startDate: b.start_date,
           startTime: b.start_time.slice(0, 5),
           startsAt: b.starts_at,
@@ -194,9 +196,10 @@ export async function handlePublicApi(request: Request): Promise<Response> {
         title: string;
         class_name: string;
         fee_amount: string;
+        fee_period: string;
         starts_at: string;
       }>(
-        `SELECT b.id, b.title, c.name AS class_name, b.fee_amount, TIMESTAMP(b.start_date, b.start_time) AS starts_at
+        `SELECT b.id, b.title, c.name AS class_name, b.fee_amount, b.fee_period, TIMESTAMP(b.start_date, b.start_time) AS starts_at
          FROM batches b JOIN classes c ON c.id = b.class_id
          WHERE b.id = ? AND ${OPEN_FOR_NEW}`,
         [batchId],
@@ -299,6 +302,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           batchId: batch.id,
           batchTitle: batch.title,
           feeAmount,
+          feePeriod: batch.fee_period === "monthly" ? "monthly" : "total",
           startsAt: batch.starts_at,
           mustPay,
           paymentSubmitted: payNow,
@@ -333,6 +337,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
         course_name: string;
         batch_title: string;
         fee_amount: string;
+        fee_period: string;
         starts_at: string;
         has_started: number;
         enrollment_status: "pending" | "approved" | "rejected";
@@ -343,7 +348,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
       }>(
         `SELECT be.application_no, u.name AS student_name, u.email AS student_email, u.phone AS student_phone,
                 u.is_active AS account_active, c.name AS course_name, b.title AS batch_title,
-                b.fee_amount, TIMESTAMP(b.start_date, b.start_time) AS starts_at,
+                b.fee_amount, b.fee_period, TIMESTAMP(b.start_date, b.start_time) AS starts_at,
                 TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started,
                 be.status AS enrollment_status, be.payment_confirmed, be.payment_method,
                 be.admin_note, be.created_at AS submitted_at
@@ -377,6 +382,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
         courseName: row.course_name,
         batchTitle: row.batch_title,
         feeAmount: Number(row.fee_amount),
+        feePeriod: row.fee_period === "monthly" ? "monthly" : "total",
         startsAt: row.starts_at,
         hasStarted: Boolean(Number(row.has_started)),
         accountActive: Boolean(Number(row.account_active)),
