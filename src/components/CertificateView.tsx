@@ -16,24 +16,53 @@ export interface CertificateViewProps {
   compact?: boolean;
 }
 
+export const CERTIFICATE_FONTS_URL =
+  "https://fonts.googleapis.com/css2?family=Alex+Brush&family=Great+Vibes&family=Outfit:wght@500;600;700;800&family=Playfair+Display:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap";
+
 const RIBBON_COLORS = ["#1C9AD6", "#E65D36", "#3D9D68", "#6D4BBF", "#D63384", "#F2A93B"];
 const LOGO_PATH = "/century-mark-v4.png";
 
 let cachedLogoDataUrl: string | null = null;
+let cachedFontsCss: string | null = null;
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not read asset."));
+    reader.readAsDataURL(blob);
+  });
+}
 
 async function getLogoDataUrl(): Promise<string> {
   if (cachedLogoDataUrl) return cachedLogoDataUrl;
   const res = await fetch(LOGO_PATH);
   if (!res.ok) throw new Error("Logo asset could not be loaded.");
-  const blob = await res.blob();
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error("Could not read logo."));
-    reader.readAsDataURL(blob);
-  });
-  cachedLogoDataUrl = dataUrl;
-  return dataUrl;
+  cachedLogoDataUrl = await blobToDataUrl(await res.blob());
+  return cachedLogoDataUrl;
+}
+
+/** Fetches Google Fonts CSS and inlines all woff2 URLs as base64 data URIs so PNG/SVG export renders exact script fonts. */
+async function getEmbeddedFontsCss(): Promise<string> {
+  if (cachedFontsCss !== null) return cachedFontsCss;
+  try {
+    const cssRes = await fetch(CERTIFICATE_FONTS_URL);
+    if (!cssRes.ok) return "";
+    let css = await cssRes.text();
+    const matches = [...new Set(Array.from(css.matchAll(/url\((https:\/\/fonts\.gstatic\.com\/[^)]+)\)/g), (m) => m[1]!))];
+    await Promise.all(
+      matches.map(async (url) => {
+        const fontRes = await fetch(url);
+        if (!fontRes.ok) return;
+        const dataUrl = await blobToDataUrl(await fontRes.blob());
+        css = css.split(url).join(dataUrl);
+      }),
+    );
+    cachedFontsCss = css;
+    return css;
+  } catch {
+    return "";
+  }
 }
 
 function slugifyFilePart(value: string): string {
@@ -46,96 +75,43 @@ function slugifyFilePart(value: string): string {
   );
 }
 
-/** Graceful multi-stroke calligraphic signature for Zain Muqarrab */
+/** Stylish executive calligraphic signature for Zain Muqarrab */
 function ZainMuqarrabSignature() {
   return (
-    <g
-      transform="translate(182, 744) scale(1.02)"
-      fill="none"
-      stroke="#10224D"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      {/* Expressive Capital Z */}
-      <path d="M 10 28 C 24 14, 52 10, 62 18 C 68 23, 56 34, 42 46 C 28 58, 12 72, 8 79 C 18 76, 40 72, 62 71" strokeWidth="3.0" />
-      {/* Diagonal crossbar flourish inside Z */}
-      <path d="M 22 46 C 34 43, 46 41, 56 41" strokeWidth="2.1" opacity="0.9" />
-      {/* Cursive "ain" flowing stroke */}
-      <path
-        d="M 60 66 C 55 60, 48 64, 50 71 C 52 76, 61 73, 64 65 C 65 69, 68 74, 74 71 C 79 68, 82 61, 83 56 C 82 63, 83 71, 89 70 C 95 69, 98 61, 102 58 C 103 63, 103 70, 108 69 C 113 68, 117 59, 121 57 C 122 63, 125 71, 134 68"
-        strokeWidth="2.2"
-      />
-      {/* Dot over 'i' */}
-      <path d="M 85 45 C 86 44, 87.5 44, 88 45.5" strokeWidth="2.8" />
-      {/* Sweeping Capital M */}
-      <path
-        d="M 142 74 C 145 50, 152 24, 158 17 C 162 13, 165 36, 168 54 C 174 38, 184 19, 191 18 C 197 17, 196 48, 198 68 C 199 74, 205 74, 211 66"
-        strokeWidth="2.8"
-      />
-      {/* Cursive "uqarrab" ending in a clean executive tail */}
-      <path
-        d="M 210 61 C 210 69, 217 72, 223 64 C 226 60, 228 57, 229 66 C 231 73, 238 69, 241 62 C 238 60, 235 66, 239 71 C 243 74, 249 69, 250 61 C 249 68, 246 82, 244 90 C 248 79, 253 66, 260 60 C 263 58, 266 64, 271 61 C 276 58, 279 56, 282 63 C 285 69, 292 67, 296 58 C 294 61, 292 66, 296 68 C 301 70, 309 62, 315 51 C 319 42, 321 34, 320 34 C 316 40, 312 56, 315 65 C 318 71, 327 65, 332 58"
-        strokeWidth="2.1"
-      />
-      {/* Dynamic underline flourish */}
-      <path
-        d="M 24 89 C 98 81, 208 77, 324 79 C 334 79, 338 80, 330 82"
-        strokeWidth="2.0"
-        opacity="0.88"
-      />
+    <g transform="rotate(-3.5 330 812)">
+      <text
+        x="330"
+        y="818"
+        textAnchor="middle"
+        fill="#0E2152"
+        fontFamily='"Great Vibes", cursive'
+        fontSize="58"
+        fontWeight="400"
+      >
+        Zain Muqarrab
+      </text>
+      <path d="M 205 832 Q 330 822 458 828 Q 330 827 205 834 Z" fill="#0E2152" opacity="0.82" />
+      <path d="M 248 836 Q 312 832 372 833 Q 312 835 248 838 Z" fill="#0E2152" opacity="0.45" />
     </g>
   );
 }
 
-/** Graceful multi-stroke calligraphic signature for Principal Faraz Hassan */
+/** Stylish executive calligraphic signature for Principal Faraz Hassan */
 function FarazHassanSignature() {
   return (
-    <g
-      transform="translate(928, 744) scale(1.02)"
-      fill="none"
-      stroke="#10224D"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      {/* Sweeping Capital F */}
-      <path
-        d="M 22 25 C 40 13, 74 9, 86 15 C 90 17, 78 21, 60 24"
-        strokeWidth="2.9"
-      />
-      <path
-        d="M 52 21 C 44 40, 34 64, 27 81 C 24 87, 17 85, 21 77"
-        strokeWidth="2.9"
-      />
-      <path d="M 32 50 C 44 46, 62 43, 72 44" strokeWidth="2.3" />
-      {/* Cursive "araz" flowing stroke */}
-      <path
-        d="M 62 66 C 57 60, 50 66, 54 72 C 58 76, 66 71, 69 63 C 71 69, 76 72, 82 64 C 86 58, 90 56, 93 63 C 96 69, 103 68, 108 61 C 105 60, 102 66, 107 71 C 111 73, 118 66, 121 60 C 127 58, 134 57, 137 60 C 138 63, 128 70, 123 76 C 120 79, 128 78, 139 74"
-        strokeWidth="2.15"
-      />
-      {/* Refined Capital H */}
-      <path
-        d="M 164 21 C 160 40, 155 60, 152 78"
-        strokeWidth="2.9"
-      />
-      <path
-        d="M 192 18 C 189 37, 184 59, 181 77 C 182 72, 188 64, 194 64"
-        strokeWidth="2.8"
-      />
-      <path
-        d="M 148 51 C 164 46, 186 43, 206 42"
-        strokeWidth="2.3"
-      />
-      {/* Cursive "assan" ending in an upward executive flourish */}
-      <path
-        d="M 199 63 C 195 59, 189 65, 193 71 C 197 75, 204 69, 207 62 C 209 68, 215 72, 222 65 C 226 60, 229 56, 232 63 C 235 70, 241 69, 245 61 C 248 57, 252 60, 256 64 C 260 69, 267 66, 271 58 C 268 59, 265 65, 269 69 C 274 72, 281 64, 286 58 C 287 64, 289 70, 294 67 C 300 63, 304 56, 309 57 C 312 58, 314 66, 323 64 C 330 62, 336 55, 342 49"
-        strokeWidth="2.1"
-      />
-      {/* Subtle signature underline sweep */}
-      <path
-        d="M 48 89 C 122 81, 226 78, 336 77 C 344 77, 347 78, 340 80"
-        strokeWidth="1.95"
-        opacity="0.88"
-      />
+    <g transform="rotate(-2.5 1070 812)">
+      <text
+        x="1070"
+        y="818"
+        textAnchor="middle"
+        fill="#0F2357"
+        fontFamily='"Alex Brush", cursive'
+        fontSize="55"
+        fontWeight="400"
+      >
+        Faraz Hassan
+      </text>
+      <path d="M 955 831 Q 1068 824 1185 826 Q 1068 829 955 833 Z" fill="#0F2357" opacity="0.82" />
     </g>
   );
 }
@@ -170,12 +146,24 @@ export function CertificateView({
 
   async function serializeWithEmbeddedLogo(): Promise<string> {
     if (!svgRef.current) throw new Error("Certificate graphic not ready.");
+    try {
+      await document.fonts?.ready;
+    } catch {
+      // ignore if fonts API unavailable
+    }
     const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
     clone.setAttribute("width", "1400");
     clone.setAttribute("height", "990");
+    const [dataUrl, fontsCss] = await Promise.all([getLogoDataUrl(), getEmbeddedFontsCss()]);
+    if (fontsCss) {
+      const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+      const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+      style.textContent = fontsCss;
+      defs.appendChild(style);
+      clone.insertBefore(defs, clone.firstChild);
+    }
     const imgEl = clone.querySelector("image");
     if (imgEl) {
-      const dataUrl = await getLogoDataUrl();
       imgEl.setAttribute("href", dataUrl);
       imgEl.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", dataUrl);
     }
@@ -244,7 +232,7 @@ export function CertificateView({
 <head>
 <meta charset="utf-8" />
 <title>${title.replace(/[<>&"]/g, "")}</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Playfair+Display:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" />
+<link rel="stylesheet" href="${CERTIFICATE_FONTS_URL}" />
 <style>
   @page { size: A4 landscape; margin: 0; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -260,7 +248,10 @@ export function CertificateView({
 ${serialized}
 <script>
   window.addEventListener("load", function () {
-    setTimeout(function () { window.focus(); window.print(); }, 450);
+    var ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+    ready.then(function () {
+      setTimeout(function () { window.focus(); window.print(); }, 250);
+    });
   });
 </script>
 </body>
