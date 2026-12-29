@@ -131,7 +131,7 @@ function LoginPage() {
                 Batch 1 • 15 Jan 2027
               </span>
               <span className="mt-1 block font-bold">
-                Computer Basic Course (3 Months) — Admissions Open!
+                Basic Computer Course (3 Months) — Admissions Open!
               </span>
               <span className="block text-[11px] text-emerald-800">
                 Tap here to enroll now. Other courses are Coming Soon.

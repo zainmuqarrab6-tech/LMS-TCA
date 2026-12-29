@@ -177,7 +177,7 @@ export const ACADEMY_COURSES: AcademyCourseDefinition[] = [
   },
   {
     slug: "basic-it-computer-courses",
-    title: "Basic IT & Computer Courses",
+    title: "Basic Computer Course",
     stream: "Computer & IT",
     code: "BIT-101",
     duration: "3 Months / 6 Months",

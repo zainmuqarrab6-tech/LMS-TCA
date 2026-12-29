@@ -152,7 +152,7 @@ export function CertificateView({
   const [exporting, setExporting] = useState(false);
 
   const safeName = studentName.trim() || "Student Name";
-  const safeCourse = courseName.trim() || "Computer Basics";
+  const safeCourse = courseName.trim() || "Basic Computer Course";
   const safeInstructor = instructorName?.trim() || "Zain Muqarrab";
   const safeCertNo = certificateNo.trim() || "TCA-CERT-2027-0001";
   const safeDuration = durationLabel.trim() || "12 weeks";

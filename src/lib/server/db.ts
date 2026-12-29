@@ -125,7 +125,7 @@ export async function syncAcademyCourses(runner?: Runner): Promise<{
   return { addedCourses, addedSubjects, removedSchoolClasses, total: ACADEMY_COURSES.length };
 }
 
-const BASIC_IT_TITLE = "Basic IT & Computer Courses";
+const BASIC_IT_TITLE = "Basic Computer Course";
 const JAN15_START_DATE = "2027-01-15";
 const JAN15_START_TIME = "16:00:00";
 const JAN15_END_DATE = "2027-04-14";
@@ -148,7 +148,37 @@ const BASIC_IT_WEEKS: [weekNo: number, title: string, topics: string][] = [
   [12, "Revision, Final Assessment & Certification", "Full Course Review & Q&A\nFinal Practical & MCQ Test\nCourse Completion Certificate"],
 ];
 
-/** One-time launch setup: Batch 1 of Computer Basic Course opens 15 Jan 2027; all other courses are Coming Soon. */
+/** One-time rename so existing DB rows switch cleanly to "Basic Computer Course" without creating duplicates. */
+async function renameBasicComputerCourse(connection: mysql.PoolConnection): Promise<void> {
+  const migrationName = "rename_basic_computer_course_v1";
+  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
+    [migrationName],
+  );
+  if (applied.length > 0) return;
+
+  const [alreadyNew] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT id FROM classes WHERE LOWER(name) = LOWER('Basic Computer Course') LIMIT 1",
+  );
+  if (alreadyNew.length === 0) {
+    await connection.execute(
+      "UPDATE classes SET name = 'Basic Computer Course' WHERE LOWER(name) = LOWER('Basic IT & Computer Courses')",
+    );
+  }
+  await connection.execute(
+    "UPDATE subjects SET name = 'Basic Computer Course' WHERE LOWER(name) = LOWER('Basic IT & Computer Courses')",
+  );
+  await connection.execute(
+    `UPDATE batches
+     SET title = 'Batch 1 — Basic Computer Course (3 Months)',
+         description = REPLACE(COALESCE(description, ''), 'Computer Basic Course', 'Basic Computer Course')
+     WHERE title = 'Batch 1 — Computer Basic Course (3 Months)'`,
+  );
+
+  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
+}
+
+/** One-time launch setup: Batch 1 of Basic Computer Course opens 15 Jan 2027; all other courses are Coming Soon. */
 async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise<void> {
   const migrationName = "seed_jan15_launch_batches_v1";
   const [applied] = await connection.execute<mysql.RowDataPacket[]>(
@@ -186,13 +216,13 @@ async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise
         `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
         [
-          "Batch 1 — Computer Basic Course (3 Months)",
+          "Batch 1 — Basic Computer Course (3 Months)",
           basicItClassId,
           JAN15_DEFAULT_FEE,
           JAN15_START_DATE,
           JAN15_START_TIME,
           JAN15_END_DATE,
-          "First official 3-Month Computer Basic Course batch starting 15 Jan 2027. Covers Windows OS, Touch Typing, MS Word, MS Excel, MS PowerPoint, Internet Safety & Google Workspace.",
+          "First official 3-Month Basic Computer Course batch starting 15 Jan 2027. Covers Windows OS, Touch Typing, MS Word, MS Excel, MS PowerPoint, Internet Safety & Google Workspace.",
           JAN15_PAYMENT_INSTRUCTIONS,
         ],
       );
@@ -294,6 +324,7 @@ async function prepareDatabase(): Promise<void> {
     );
 
     if (process.env["NODE_ENV"] !== "test") {
+      await renameBasicComputerCourse(connection);
       await syncAcademyCourses(connection);
       await seedJan15LaunchBatches(connection);
     }
