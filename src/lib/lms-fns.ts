@@ -14,7 +14,7 @@ import type {
   QuizQuestion,
   SubjectItem,
 } from "./types";
-import { dbExec, dbQuery, marks, transaction } from "./server/db";
+import { dbExec, dbQuery, marks, syncAcademyCourses, transaction } from "./server/db";
 import { type ClassAccess, lockedError, ownStudentIds, requireOwnSubject, studentClasses, subjectScope, taughtClassIds, weekTimes } from "./server/access";
 import { requireRole, requireUser } from "./server/auth";
 import { addDaysPK, parseVideoSource, toNotesPreviewUrl, todayPK } from "./utils";
@@ -142,6 +142,11 @@ export const saveClassFn = createServerFn({ method: "POST" })
     }
   });
 
+export const syncAcademyCoursesFn = createServerFn({ method: "POST" }).handler(async () => {
+  await requireRole(["admin"]);
+  return syncAcademyCourses();
+});
+
 export const getSubjectsFn = createServerFn({ method: "GET" }).handler(async (): Promise<SubjectItem[]> => {
   const user = await requireUser();
   const studentIds = await ownStudentIds(user);
@@ -202,6 +207,7 @@ export const getSubjectsFn = createServerFn({ method: "GET" }).handler(async ():
       lessonCount: Number(r.lesson_count),
       completedCount: completed.get(r.id) ?? 0,
       hasAccess,
+      paymentConfirmed: !access || access.member.includes(r.class_id),
       opensAt: access?.opensAt.get(r.class_id) ?? null,
     };
   });
@@ -403,6 +409,7 @@ export const getOutlineFn = createServerFn({ method: "GET" })
     const access = isStaff ? null : await studentClasses((await ownStudentIds(user)) ?? []);
     const [subject] = await dbQuery<{ class_id: number }>("SELECT class_id FROM subjects WHERE id = ?", [subjectId]);
     if (!subject || (access && !access.mine.includes(subject.class_id))) throw new Error("FORBIDDEN");
+    if (access && !access.member.includes(subject.class_id)) throw new Error("PAYMENT_REQUIRED");
     const me = user.role === "student" ? user.id : 0;
     interface Row {
       id: number;

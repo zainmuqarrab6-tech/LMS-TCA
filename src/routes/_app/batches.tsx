@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Pencil, Plus, Upload } from "lucide-react";
+import { CheckCircle2, Clock, Lock, Pencil, Plus, Upload } from "lucide-react";
 import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
@@ -29,9 +29,9 @@ function BatchesPage() {
   const { user } = Route.useRouteContext();
   const queryClient = useQueryClient();
   const isAdmin = user.role === "admin";
+  const isStudent = user.role === "student";
   const [editing, setEditing] = useState<BatchItem | "new" | null>(null);
   const [paying, setPaying] = useState<BatchItem | null>(null);
-  const [busy, setBusy] = useState(false);
   const batches = useQuery({ queryKey: ["batches"], queryFn: () => getBatchesFn() });
 
   const { pay } = Route.useSearch();
@@ -43,20 +43,25 @@ function BatchesPage() {
     void navigate({ search: {}, replace: true });
   }, [pay, batches.data, user.role, navigate]);
 
-  async function joinFree(batch: BatchItem) {
-    setBusy(true);
-    await save(() => requestBatchEnrollmentFn({ data: { batchId: batch.id } }), "You have joined the batch.", "You could not join the batch.");
-    await queryClient.invalidateQueries();
-    setBusy(false);
-  }
-
   return (
     <div className="space-y-6">
-      <PageTitle title="Batches & Payments" note="Lectures of a paid batch open after the office has checked the payment.">
+      <PageTitle
+        title={isStudent ? "My Enrolled Batches & Fee Payments" : "Batches & Payments"}
+        note={
+          isStudent
+            ? "Only batches you enrolled in appear here. Lectures unlock after your fee payment is confirmed."
+            : "Lectures of a paid batch open only after the office confirms the payment."
+        }
+      >
         {isAdmin && !editing && (
           <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
             <Plus className="size-4" /> New batch
           </button>
+        )}
+        {isStudent && (
+          <Link to="/apply" className={plainBtn}>
+            <Plus className="size-4" /> Enroll in Another Course
+          </Link>
         )}
       </PageTitle>
       {editing && (
@@ -69,15 +74,30 @@ function BatchesPage() {
       {isAdmin && <Requests />}
 
       {!batches.data?.length ? (
-        <div className="lms-card">
-          <ListState query={batches} empty="No batches yet." />
+        <div className="lms-card space-y-4 p-6 text-center">
+          <ListState
+            query={batches}
+            empty={
+              isStudent
+                ? "You have not enrolled in any batch yet. Apply for a course to get started."
+                : "No batches yet."
+            }
+          />
+          {isStudent && !batches.isLoading && (
+            <Link to="/apply" className={primaryBtn}>
+              Apply for a Course
+            </Link>
+          )}
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {batches.data.map((b) => {
             const mine = b.myEnrollment;
             return (
-              <div key={b.id} className={`lms-card flex min-w-0 flex-col justify-between gap-4 p-5 ${b.isActive ? "" : "opacity-70"}`}>
+              <div
+                key={b.id}
+                className={`lms-card flex min-w-0 flex-col justify-between gap-4 p-5 ${b.isActive ? "" : "opacity-75"}`}
+              >
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold uppercase text-academy-royal">
@@ -88,13 +108,21 @@ function BatchesPage() {
                     </span>
                   </div>
                   <h3 className="break-words font-display text-lg font-bold text-academy-navy">{b.title}</h3>
-                  <p className="text-xs text-muted-foreground">{b.className}</p>
+                  <p className="text-xs font-medium text-muted-foreground">{b.className}</p>
+                  {mine?.applicationNo && (
+                    <p className="text-[11px] font-mono font-semibold text-slate-600">
+                      App No: {mine.applicationNo}
+                    </p>
+                  )}
                   {b.description && <p className="break-words text-xs text-slate-600">{b.description}</p>}
                   <p className="text-xs text-slate-600">
                     {b.hasStarted ? "Started" : "Starts"} {startText(b)}
                     {b.endDate ? `, until ${formatDatePK(b.endDate)}` : ""}
                   </p>
-                  {isAdmin && <p className="text-xs text-slate-600">{b.enrolledCount ?? 0} students</p>}
+                  {mine?.preferredTiming && (
+                    <p className="text-xs text-slate-500">Timing: {mine.preferredTiming}</p>
+                  )}
+                  {isAdmin && <p className="text-xs text-slate-600">{b.enrolledCount ?? 0} confirmed students</p>}
                 </div>
                 {isAdmin && (
                   <div className="grid gap-2">
@@ -108,48 +136,29 @@ function BatchesPage() {
                     >
                       <Pencil className="size-4" /> Edit
                     </button>
-                  <button
-                    type="button"
-                    className={plainBtn}
-                    onClick={async () => {
-                      await save(
-                        () => setBatchActiveFn({ data: { batchId: b.id, isActive: !b.isActive } }),
-                        b.isActive ? "Batch closed for new students." : "Batch is open again.",
-                        "The batch could not be changed.",
-                      );
-                      await queryClient.invalidateQueries({ queryKey: ["batches"] });
-                    }}
-                  >
-                    {b.isActive ? "Close for new students" : "Open again"}
-                  </button>
+                    <button
+                      type="button"
+                      className={plainBtn}
+                      onClick={async () => {
+                        await save(
+                          () => setBatchActiveFn({ data: { batchId: b.id, isActive: !b.isActive } }),
+                          b.isActive ? "Batch closed for new students." : "Batch is open again.",
+                          "The batch could not be changed.",
+                        );
+                        await queryClient.invalidateQueries({ queryKey: ["batches"] });
+                      }}
+                    >
+                      {b.isActive ? "Close for new students" : "Open again"}
+                    </button>
                   </div>
                 )}
-                {user.role === "student" &&
-                  (mine?.status === "approved" ? (
-                    <p className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-sm font-semibold text-emerald-700">
-                      <CheckCircle2 className="size-4 shrink-0" /> {b.hasStarted ? "Joined" : `Joined, opens ${startText(b)}`}
-                    </p>
-                  ) : mine?.status === "pending" && !needsPayment(b) ? (
-                    <p className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 text-sm font-semibold text-amber-800">
-                      <Clock className="size-4" /> Payment is being checked
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {mine?.status === "rejected" && (
-                        <p className="break-words rounded-xl bg-rose-50 p-3 text-xs text-rose-700">
-                          Not accepted{mine.adminNote ? `: ${mine.adminNote}` : "."}
-                        </p>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        className={`${primaryBtn} w-full`}
-                        onClick={() => (b.feeAmount > 0 ? setPaying(b) : void joinFree(b))}
-                      >
-                        {b.feeAmount === 0 ? "Join free" : !mine ? "Join and pay" : mine.status === "pending" ? "Send fee payment" : "Send payment again"}
-                      </button>
-                    </div>
-                  ))}
+                {(isStudent || user.role === "parent") && mine && (
+                  <StudentBatchStatus
+                    batch={b}
+                    canPay={isStudent}
+                    onPay={() => setPaying(b)}
+                  />
+                )}
               </div>
             );
           })}
@@ -160,12 +169,71 @@ function BatchesPage() {
   );
 }
 
+function StudentBatchStatus({
+  batch: b,
+  canPay,
+  onPay,
+}: {
+  batch: BatchItem;
+  canPay: boolean;
+  onPay: () => void;
+}) {
+  const mine = b.myEnrollment;
+  if (!mine) return null;
+
+  if (mine.status === "approved" && mine.paymentConfirmed) {
+    return (
+      <div className="space-y-2">
+        <p className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-center text-xs font-bold text-emerald-800">
+          <CheckCircle2 className="size-4 shrink-0" />
+          {b.hasStarted ? "Payment Confirmed — Active" : `Payment Confirmed — Starts ${startText(b)}`}
+        </p>
+        {b.hasStarted && (
+          <Link to="/courses" className={`${primaryBtn} w-full`}>
+            Open Lectures
+          </Link>
+        )}
+      </div>
+    );
+  }
+
+  if (mine.status === "pending" && !needsPayment(b)) {
+    return (
+      <p className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 text-center text-xs font-bold text-amber-800">
+        <Clock className="size-4 shrink-0" /> Payment Under Verification — Batch Locked
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      {mine.status === "rejected" ? (
+        <p className="break-words rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+          Payment Rejected{mine.adminNote ? `: ${mine.adminNote}` : "."} Batch remains locked.
+        </p>
+      ) : (
+        <p className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 text-center text-xs font-bold text-amber-800">
+          <Lock className="size-3.5 shrink-0" /> Fee Payment Required — Batch Locked
+        </p>
+      )}
+      {canPay && (
+        <button type="button" className={`${primaryBtn} w-full`} onClick={onPay}>
+          {mine.status === "rejected" ? "Submit Payment Again" : "Submit Fee Payment"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Midnight means that no time was set: the batch opens with the day. */
 const startText = (b: BatchItem) => (b.startTime === "00:00" ? formatDatePK(b.startDate) : formatDateTimePK(b.startsAt));
 
 /** Applied, but the office has no payment to check yet; or never applied. */
 const needsPayment = (b: BatchItem) =>
-  b.feeAmount > 0 && (!b.myEnrollment || (b.myEnrollment.status === "pending" && b.myEnrollment.paymentMethod === NOT_PAID));
+  b.feeAmount > 0 &&
+  (!b.myEnrollment ||
+    b.myEnrollment.status === "rejected" ||
+    (b.myEnrollment.status === "pending" && b.myEnrollment.paymentMethod === NOT_PAID));
 
 function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => void }) {
   const queryClient = useQueryClient();
@@ -174,7 +242,7 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
   const [proof, setProof] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   return (
-    <Modal title={`Join ${batch.title}`} onClose={onClose}>
+    <Modal title={`Fee Payment: ${batch.title}`} onClose={onClose}>
       <form
         className="space-y-4"
         onSubmit={async (e) => {
@@ -192,11 +260,11 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
                 },
               }),
             batch.hasStarted
-              ? "Sent. The lectures open when the office has checked your payment."
-              : `Sent. After the office has checked it, the lectures open on ${startText(batch)}.`,
+              ? "Payment details sent! Batch lectures unlock as soon as the office confirms your payment."
+              : `Payment details sent! After confirmation, lectures unlock on ${startText(batch)}.`,
             "Your payment details could not be sent.",
           );
-          await queryClient.invalidateQueries({ queryKey: ["batches"] });
+          await queryClient.invalidateQueries();
           setBusy(false);
           if (ok) onClose();
         }}
@@ -209,7 +277,9 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
             {batch.paymentInstructions}
           </p>
         )}
-        <p className="text-xs text-muted-foreground">Paying at the office? Then close this window, the office opens your batch.</p>
+        <p className="text-xs text-muted-foreground">
+          Paying cash at the campus office? Close this window — our office will confirm your payment and unlock your batch.
+        </p>
         <Field label="How did you pay?">
           <select className={inputCls} value={method} onChange={(e) => setMethod(e.target.value)}>
             <option value="JazzCash">JazzCash</option>
@@ -217,21 +287,23 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
             <option value="Bank Transfer">Bank Transfer</option>
           </select>
         </Field>
-        <Field label="Transaction ID">
+        <Field label="Transaction ID / Reference Number">
           <input required maxLength={120} className={inputCls} value={reference} onChange={(e) => setReference(e.target.value)} />
         </Field>
         <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-slate-50 px-4 py-2 text-sm font-semibold text-academy-navy focus-within:border-academy-royal">
           <Upload className="size-4 shrink-0 text-academy-blue" />
-          <span className="min-w-0 break-all">{proof?.name ?? "Choose the receipt or screenshot (at most 4 MB)"}</span>
+          <span className="min-w-0 break-all">{proof?.name ?? "Upload payment receipt or screenshot (max 4 MB)"}</span>
           <input type="file" accept="image/*,.pdf" className="sr-only" onChange={(e) => setProof(e.target.files?.[0] ?? null)} />
         </label>
         <button type="submit" disabled={busy} className={`${primaryBtn} w-full`}>
-          {busy ? "Sending…" : "Send payment details"}
+          {busy ? "Sending…" : "Submit Payment for Confirmation"}
         </button>
       </form>
     </Modal>
   );
 }
+
+type RequestFilter = "all" | "pending_verification" | "not_paid" | "confirmed" | "rejected";
 
 function Requests() {
   const requests = useQuery({
@@ -240,37 +312,132 @@ function Requests() {
     refetchInterval: 60_000,
   });
   const [reviewing, setReviewing] = useState<BatchEnrollmentAdminRow | null>(null);
-  const pending = requests.data?.filter((r) => r.status === "pending").length ?? 0;
+  const [filter, setFilter] = useState<RequestFilter>("all");
+  const [search, setSearch] = useState("");
+
+  const all = requests.data ?? [];
+  const pendingCount = all.filter((r) => r.status === "pending").length;
+  const term = search.trim().toLowerCase();
+
+  const shown = all.filter((r) => {
+    if (filter === "pending_verification" && !(r.status === "pending" && r.paymentMethod !== NOT_PAID)) return false;
+    if (filter === "not_paid" && !(r.status === "pending" && r.paymentMethod === NOT_PAID)) return false;
+    if (filter === "confirmed" && !(r.status === "approved" && r.paymentConfirmed)) return false;
+    if (filter === "rejected" && r.status !== "rejected") return false;
+    if (!term) return true;
+    return [
+      r.applicationNo,
+      r.studentName,
+      r.fatherName,
+      r.cnic,
+      r.studentEmail,
+      r.studentPhone,
+      r.batchTitle,
+      r.className,
+      r.transactionId,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(term);
+  });
+
+  const tabs: { id: RequestFilter; label: string }[] = [
+    { id: "all", label: `All (${all.length})` },
+    {
+      id: "pending_verification",
+      label: `Pending Verification (${all.filter((r) => r.status === "pending" && r.paymentMethod !== NOT_PAID).length})`,
+    },
+    {
+      id: "not_paid",
+      label: `Fee Not Paid (${all.filter((r) => r.status === "pending" && r.paymentMethod === NOT_PAID).length})`,
+    },
+    {
+      id: "confirmed",
+      label: `Confirmed (${all.filter((r) => r.status === "approved" && r.paymentConfirmed).length})`,
+    },
+    { id: "rejected", label: `Rejected (${all.filter((r) => r.status === "rejected").length})` },
+  ];
+
   return (
     <div className="lms-card">
-      <div className="flex items-center justify-between gap-2 border-b border-border p-4">
-        <h2 className="font-display text-lg font-bold text-academy-navy">Applications and payments</h2>
-        {pending > 0 && (
-          <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">{pending} waiting</span>
-        )}
+      <div className="space-y-3 border-b border-border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-bold text-academy-navy">Applications & Payment Verification</h2>
+          {pendingCount > 0 && (
+            <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">
+              {pendingCount} waiting for confirmation
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setFilter(t.id)}
+              className={`min-h-9 cursor-pointer rounded-full px-3 text-xs font-semibold transition ${
+                filter === t.id
+                  ? "bg-academy-navy text-white"
+                  : "border border-border bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <input
+          className={inputCls}
+          placeholder="Search Application No, Name, CNIC, Email, Phone, or Batch..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
       </div>
-      {!requests.data?.length ? (
-        <ListState query={requests} empty="No requests yet." />
+      {shown.length === 0 ? (
+        <ListState query={requests} empty={term || filter !== "all" ? "No matching applications." : "No requests yet."} />
       ) : (
-        <ul className="max-h-[28rem] divide-y divide-border overflow-y-auto">
-          {requests.data.map((r) => (
-            <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div className="min-w-0">
-                <p className="break-words text-sm font-semibold text-academy-navy">
-                  {r.studentName} {r.rollNo ? `(${r.rollNo})` : ""}
-                </p>
-                <p className="break-words text-xs text-muted-foreground">
-                  {r.batchTitle}
-                  {r.paymentMethod === NOT_PAID ? "" : `, ${formatCurrencyPKR(r.amountPaid)}`}
+        <ul className="max-h-[34rem] divide-y divide-border overflow-y-auto">
+          {shown.map((r) => (
+            <li key={r.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {r.applicationNo && (
+                    <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-academy-navy">
+                      {r.applicationNo}
+                    </span>
+                  )}
+                  <p className="break-words text-sm font-bold text-academy-navy">
+                    {r.studentName}
+                    {r.fatherName ? ` S/D/O ${r.fatherName}` : ""}
+                    {r.rollNo ? ` (${r.rollNo})` : ""}
+                  </p>
+                </div>
+                <p className="break-words text-xs font-medium text-academy-royal">
+                  {r.className} — {r.batchTitle}
+                  {r.paymentMethod === NOT_PAID ? "" : ` • ${formatCurrencyPKR(r.amountPaid)}`}
                 </p>
                 <p className="break-words text-xs text-slate-600">
-                  {r.studentPhone ? `${r.studentPhone}, ` : ""}
+                  {[
+                    r.cnic && `CNIC: ${r.cnic}`,
+                    r.gender,
+                    r.city,
+                    r.qualification,
+                    r.preferredTiming && `Timing: ${r.preferredTiming}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" • ")}
+                </p>
+                <p className="break-words text-xs text-slate-600">
+                  {r.studentPhone ? `${r.studentPhone} • ` : ""}
                   {r.studentEmail}
                 </p>
-                <p className="break-all text-xs text-slate-600">
+                <p className="break-all text-xs text-slate-500">
                   {r.paymentMethod}
-                  {r.transactionId ? `, ID ${r.transactionId}` : ""}, {formatDateTimePK(r.createdAt)}
+                  {r.transactionId ? ` • TX ID: ${r.transactionId}` : ""} • {formatDateTimePK(r.createdAt)}
                 </p>
+                {r.applicantNotes && (
+                  <p className="break-words text-xs italic text-slate-500">Note: {r.applicantNotes}</p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {r.proofFileName && (
@@ -290,13 +457,17 @@ function Requests() {
                 )}
                 {r.status === "pending" ? (
                   <button type="button" className={primaryBtn} onClick={() => setReviewing(r)}>
-                    Decide
+                    Review Payment
                   </button>
                 ) : (
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${r.status === "approved" ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}
+                    className={`rounded-full px-2.5 py-1 text-xs font-bold capitalize ${
+                      r.status === "approved" && r.paymentConfirmed
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-rose-50 text-rose-700"
+                    }`}
                   >
-                    {r.status}
+                    {r.status === "approved" && r.paymentConfirmed ? "Payment Confirmed" : r.status}
                   </span>
                 )}
               </div>
@@ -317,7 +488,9 @@ function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; 
     setBusy(true);
     const ok = await save(
       () => reviewBatchEnrollmentFn({ data: { enrollmentId: request.id, status, adminNote: note } }),
-      status === "approved" ? "Approved. The lectures open when the batch starts." : "Rejected. The student can send it again.",
+      status === "approved"
+        ? "Payment confirmed! The batch is now unlocked for this student."
+        : "Payment rejected. The batch stays locked and the student can re-submit.",
       "The decision could not be saved.",
     );
     await queryClient.invalidateQueries();
@@ -325,27 +498,33 @@ function ReviewDialog({ request, onClose }: { request: BatchEnrollmentAdminRow; 
     if (ok) onClose();
   }
   return (
-    <Modal title={`Payment of ${request.studentName}`} onClose={onClose}>
+    <Modal title={`Confirm Payment: ${request.studentName}`} onClose={onClose}>
       <div className="space-y-4">
+        {request.applicationNo && (
+          <p className="text-xs font-mono font-bold text-slate-600">Application No: {request.applicationNo}</p>
+        )}
         {request.paymentMethod === NOT_PAID ? (
           <p className="break-words text-sm">
-            {request.batchTitle}: no payment was sent online. Approve only if the office has received the fee.
+            <strong>{request.className} — {request.batchTitle}</strong>: no online payment was submitted yet. Confirm
+            only if the campus office has received the fee of <strong>{formatCurrencyPKR(request.feeAmount)}</strong>.
           </p>
         ) : (
-        <p className="break-words text-sm">
-          {request.batchTitle}: {formatCurrencyPKR(request.amountPaid)} by {request.paymentMethod}, transaction ID{" "}
-          <strong className="break-all">{request.transactionId || "not given"}</strong>. Check that this money has arrived.
-        </p>
+          <p className="break-words text-sm">
+            <strong>{request.className} — {request.batchTitle}</strong>: {formatCurrencyPKR(request.amountPaid)} via{" "}
+            <strong>{request.paymentMethod}</strong>, Transaction ID{" "}
+            <strong className="break-all">{request.transactionId || "not given"}</strong>. Verify that the money has
+            arrived before unlocking the batch.
+          </p>
         )}
-        <Field label="Note for the student (say why, if you reject)">
+        <Field label="Note for the student (reason if rejected, or welcome note)">
           <input maxLength={255} className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid gap-2 sm:grid-cols-2">
           <button type="button" disabled={busy} className={dangerBtn} onClick={() => void decide("rejected")}>
-            Reject
+            Reject Payment
           </button>
           <button type="button" disabled={busy} className={primaryBtn} onClick={() => void decide("approved")}>
-            Approve
+            Confirm Payment &amp; Unlock Batch
           </button>
         </div>
       </div>
@@ -388,7 +567,12 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
         <input required maxLength={160} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
       </Field>
       <Field label="Course">
-        <select required disabled={!!batch} className={inputCls} value={form.classId} onChange={(e) => {
+        <select
+          required
+          disabled={!!batch}
+          className={inputCls}
+          value={form.classId}
+          onChange={(e) => {
             // A course with exact dates gives them to its batch
             const course = classes.data?.find((c) => String(c.id) === e.target.value);
             setForm((f) => ({
@@ -396,11 +580,12 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
               classId: e.target.value,
               ...(course?.startDate && { startDate: course.startDate, endDate: course.endDate ?? "" }),
             }));
-          }}>
+          }}
+        >
           <option value="">Choose a course</option>
           {classes.data?.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.name}
+              {c.name} ({c.stream})
             </option>
           ))}
         </select>
@@ -424,15 +609,15 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
         <textarea
           rows={2}
           required={Number(form.feeAmount) > 0}
-          placeholder="JazzCash or bank account number and the account name"
+          placeholder="JazzCash / EasyPaisa or bank account number and the account title"
           className={areaCls}
           value={form.paymentInstructions}
           onChange={(e) => set("paymentInstructions", e.target.value)}
         />
       </Field>
       <p className="text-xs text-muted-foreground sm:col-span-2">
-        Week 1 opens by itself at the start date and time, then one more week every 7 days. If there is a fee, the course
-        also stays locked until you approve the payment.
+        Week 1 opens at the start date and time, then one more week every 7 days. If there is a fee, the batch and all
+        its course content stay strictly locked until you confirm the payment.
       </p>
       <div className="flex justify-end gap-2 sm:col-span-2">
         <button type="button" className={plainBtn} onClick={onClose}>

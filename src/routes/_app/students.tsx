@@ -50,16 +50,23 @@ function StudentsPage() {
               <li key={u.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1 basis-52">
                   <p className="break-words text-sm font-semibold text-academy-navy">
-                    {u.name} {u.rollNo ? `(${u.rollNo})` : ""}{" "}
+                    {u.name} {u.fatherName ? `S/D/O ${u.fatherName}` : ""} {u.rollNo ? `(${u.rollNo})` : ""}{" "}
                     {!u.isActive && <span className="text-xs text-rose-700">(closed)</span>}
                   </p>
-                  <p className="break-all text-xs text-muted-foreground">{[u.phone, u.email].filter(Boolean).join(", ")}</p>
+                  <p className="break-all text-xs text-muted-foreground">
+                    {[u.phone, u.email, u.cnic && `CNIC: ${u.cnic}`, u.city, u.qualification].filter(Boolean).join(" • ")}
+                  </p>
                   {batchesOf(u.id).map((e) => (
                     <p key={e.id} className="break-words text-xs text-slate-600">
+                      {e.applicationNo ? `[${e.applicationNo}] ` : ""}
                       {e.batchTitle}
-                      {e.status === "pending" && (
-                        <strong className="text-amber-800">{e.paymentMethod === NOT_PAID ? ", fee not paid" : ", payment to check"}</strong>
-                      )}
+                      {e.status === "approved" && e.paymentConfirmed ? (
+                        <strong className="text-emerald-700"> • Payment Confirmed</strong>
+                      ) : e.status === "pending" ? (
+                        <strong className="text-amber-800">
+                          {e.paymentMethod === NOT_PAID ? " • Fee Not Paid (Locked)" : " • Payment Under Check (Locked)"}
+                        </strong>
+                      ) : null}
                     </p>
                   ))}
                   {batchesOf(u.id).length === 0 && <p className="text-xs text-slate-600">{u.className ?? "No batch yet"}</p>}

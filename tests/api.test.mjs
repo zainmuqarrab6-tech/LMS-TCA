@@ -607,3 +607,61 @@ test("the office adds students, with or without the fee", options, async () => {
   await as("admin", "addStudentFn", { studentId: alone.id, batchId, feeReceived: true });
   assert.equal((await saved(alone.id)).status, "approved");
 });
+
+test("strict course/batch isolation, payment confirmation gate, and DigiSkills apply fields", options, async () => {
+  const c1 = (await as("admin", "saveClassFn", { name: "Calligraphy Course", stream: "Fine Arts", sessionYear: "2026", withSubject: true, teacherId: ids.t1 })).id;
+  const c2 = (await as("admin", "saveClassFn", { name: "Video Editing Course", stream: "Computer & IT", sessionYear: "2026", withSubject: true, teacherId: ids.t2 })).id;
+  const s1Id = (await as("t1", "getSubjectsFn")).find((s) => s.classId === c1).id;
+  const s2Id = (await as("t2", "getSubjectsFn")).find((s) => s.classId === c2).id;
+  await as("t1", "saveLessonFn", { subjectId: s1Id, title: "Qalam Intro", videoUrl: "https://youtu.be/abcdefghij1" });
+  await as("t2", "saveLessonFn", { subjectId: s2Id, title: "Timeline Cut", videoUrl: "https://youtu.be/abcdefghij2" });
+
+  const b1 = (await as("admin", "saveBatchFn", { title: "Calligraphy Batch A", classId: c1, feeAmount: 4000, startDate: "2026-01-01", paymentInstructions: "JazzCash 0300-0000000" })).id;
+  const b2 = (await as("admin", "saveBatchFn", { title: "Video Editing Batch A", classId: c2, feeAmount: 6000, startDate: "2026-01-01", paymentInstructions: "Bank 1234" })).id;
+  const b3 = (await as("admin", "saveBatchFn", { title: "Calligraphy Batch B", classId: c1, feeAmount: 4000, startDate: "2026-01-01", paymentInstructions: "JazzCash 0300-0000000" })).id;
+
+  const applied = await as("dg1", "applyFn", {
+    batchId: b1,
+    name: "Ayesha Noor",
+    fatherName: "Tariq Noor",
+    cnic: "33100-1234567-2",
+    gender: "Female",
+    city: "Faisalabad",
+    qualification: "Intermediate / A-Level",
+    phone: "03001234567",
+    email: "dg1@test.pk",
+    password: PASS,
+  });
+  assert.match(applied.applicationNo, /^TCA-\d{4}-\d{4}$/);
+  assert.equal(applied.mustPay, true);
+
+  // Student sees ONLY b1 — never b2 (other course) or b3 (other batch)
+  const myBatches = await as("dg1", "getBatchesFn");
+  assert.deepEqual(myBatches.map((b) => b.id), [b1]);
+  assert.equal(myBatches[0].myEnrollment.paymentConfirmed, false);
+
+  // Account is active, but outline + lectures are locked until payment confirmation
+  assert.equal((await as("dg1", "getCurrentUserFn")).isActive, true);
+  await refuse("dg1", "getOutlineFn", { subjectId: s1Id }, LOCKED);
+  await refuse("dg1", "getLessonsFn", { subjectId: s1Id }, LOCKED);
+  await refuse("dg1", "getLessonsFn", { subjectId: s2Id }, LOCKED);
+
+  // Confirm payment -> unlocks b1 / c1 ONLY, never c2
+  const req = (await as("admin", "getBatchEnrollmentsAdminFn")).find((r) => r.studentEmail === "dg1@test.pk");
+  assert.equal(req.fatherName, "Tariq Noor");
+  assert.equal(req.cnic, "33100-1234567-2");
+  assert.equal(req.paymentConfirmed, false);
+  await as("admin", "reviewBatchEnrollmentFn", { enrollmentId: req.id, status: "approved" });
+
+  assert.equal((await as("dg1", "getBatchesFn"))[0].myEnrollment.paymentConfirmed, true);
+  assert.equal((await as("dg1", "getOutlineFn", { subjectId: s1Id })).length, 1);
+  assert.equal((await as("dg1", "getLessonsFn", { subjectId: s1Id })).length, 1);
+  await refuse("dg1", "getLessonsFn", { subjectId: s2Id }, LOCKED);
+
+  // Existing student enrolls in second batch -> sees b1 & b2, never b3
+  const second = await as("dg1", "enrollExistingStudentFn", { batchId: b2, city: "Lahore" });
+  assert.match(second.applicationNo, /^TCA-\d{4}-\d{4}$/);
+  assert.deepEqual((await as("dg1", "getBatchesFn")).map((b) => b.id).sort((a, b) => a - b), [b1, b2].sort((a, b) => a - b));
+  await refuse("dg1", "getLessonsFn", { subjectId: s2Id }, LOCKED);
+  assert.ok(!(await as("dg1", "getBatchesFn")).some((b) => b.id === b3));
+});

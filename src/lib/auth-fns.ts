@@ -118,10 +118,10 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       );
     }
   } else {
-    const { mine } = await studentClasses(studentIds);
+    const { open } = await studentClasses(studentIds);
     subjectCount =
-      mine.length > 0
-        ? count(`SELECT COUNT(*) AS cnt FROM subjects WHERE class_id IN (${marks(mine)})`, mine)
+      open.length > 0
+        ? count(`SELECT COUNT(*) AS cnt FROM subjects WHERE class_id IN (${marks(open)})`, open)
         : Promise.resolve(0);
   }
 
@@ -193,7 +193,64 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
 
   let attendancePercent: number | null = null;
   let unpaidFeeTotal = 0;
+  let enrollments: {
+    id: number;
+    applicationNo: string | null;
+    batchId: number;
+    batchTitle: string;
+    className: string;
+    feeAmount: number;
+    status: "pending" | "approved" | "rejected";
+    paymentConfirmed: boolean;
+    paymentMethod: string;
+    transactionId: string | null;
+    startsAt: string;
+    hasStarted: boolean;
+    adminNote: string | null;
+  }[] = [];
   if (studentIds.length > 0) {
+    const enrRows = await dbQuery<{
+      id: number;
+      application_no: string | null;
+      batch_id: number;
+      batch_title: string;
+      class_name: string;
+      fee_amount: string;
+      status: "pending" | "approved" | "rejected";
+      payment_confirmed: number;
+      payment_method: string;
+      transaction_id: string | null;
+      starts_at: string;
+      has_started: number;
+      admin_note: string | null;
+    }>(
+      `SELECT be.id, be.application_no, be.batch_id, b.title AS batch_title, c.name AS class_name,
+              b.fee_amount, be.status, be.payment_confirmed, be.payment_method, be.transaction_id,
+              TIMESTAMP(b.start_date, b.start_time) AS starts_at,
+              TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started,
+              be.admin_note
+       FROM batch_enrollments be
+       JOIN batches b ON b.id = be.batch_id
+       JOIN classes c ON c.id = b.class_id
+       WHERE be.student_id IN (${marks(studentIds)})
+       ORDER BY FIELD(be.status, 'pending', 'approved', 'rejected'), be.created_at DESC, be.id DESC`,
+      studentIds,
+    );
+    enrollments = enrRows.map((r) => ({
+      id: r.id,
+      applicationNo: r.application_no,
+      batchId: r.batch_id,
+      batchTitle: r.batch_title,
+      className: r.class_name,
+      feeAmount: Number(r.fee_amount),
+      status: r.status,
+      paymentConfirmed: Boolean(Number(r.payment_confirmed)),
+      paymentMethod: r.payment_method,
+      transactionId: r.transaction_id,
+      startsAt: r.starts_at,
+      hasStarted: Boolean(Number(r.has_started)),
+      adminNote: r.admin_note,
+    }));
     const [att] = await dbQuery<{ total: number; present_like: number }>(
       `SELECT COUNT(*) AS total, COALESCE(SUM(status IN ('present', 'late')), 0) AS present_like
        FROM attendance_records WHERE student_id IN (${marks(studentIds)})`,
@@ -212,6 +269,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
 
   return {
     stats: { subjects, totalStudents, pendingAssignments, openDoubts, attendancePercent, unpaidFeeTotal },
+    enrollments,
     announcements: announcements.map((a) => ({
       id: a.id,
       title: a.title,

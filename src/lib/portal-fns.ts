@@ -573,15 +573,18 @@ export const getAnnouncementsFn = createServerFn({ method: "GET" }).handler(
       audience: AnnouncementItem["audience"];
       class_id: number | null;
       class_name: string | null;
+      batch_id: number | null;
+      batch_title: string | null;
       is_pinned: number;
       author_id: number;
       author_name: string;
       created_at: string;
     }>(
-      `SELECT a.id, a.title, a.body, a.audience, a.class_id, a.is_pinned, a.author_id, a.created_at,
-              c.name AS class_name, u.name AS author_name
+      `SELECT a.id, a.title, a.body, a.audience, a.class_id, a.batch_id, a.is_pinned, a.author_id, a.created_at,
+              c.name AS class_name, b.title AS batch_title, u.name AS author_name
        FROM announcements a
        LEFT JOIN classes c ON c.id = a.class_id
+       LEFT JOIN batches b ON b.id = a.batch_id
        JOIN users u ON u.id = a.author_id
        WHERE ${scope.where}
        ORDER BY a.is_pinned DESC, a.created_at DESC, a.id DESC
@@ -595,6 +598,8 @@ export const getAnnouncementsFn = createServerFn({ method: "GET" }).handler(
       audience: r.audience,
       classId: r.class_id,
       className: r.class_name,
+      batchId: r.batch_id,
+      batchTitle: r.batch_title,
       isPinned: Boolean(r.is_pinned),
       authorName: r.author_name,
       canDelete: user.role === "admin" || r.author_id === user.id,
@@ -610,6 +615,7 @@ export const createAnnouncementFn = createServerFn({ method: "POST" })
       body: string;
       audience: AnnouncementItem["audience"];
       classId?: number | null;
+      batchId?: number | null;
       isPinned?: boolean;
     }) => data,
   )
@@ -624,13 +630,19 @@ export const createAnnouncementFn = createServerFn({ method: "POST" })
     ] as const);
     const classId = audience === "class" ? input.id(data.classId, "the class") : null;
     if (classId) await requireTaughtClass(user, classId);
+    const batchId = audience === "class" && data.batchId ? input.id(data.batchId, "the batch") : null;
+    if (batchId && classId) {
+      const [batch] = await dbQuery("SELECT id FROM batches WHERE id = ? AND class_id = ?", [batchId, classId]);
+      if (!batch) throw new Error("This batch belongs to another course.");
+    }
     await dbExec(
-      "INSERT INTO announcements (title, body, audience, class_id, is_pinned, author_id) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO announcements (title, body, audience, class_id, batch_id, is_pinned, author_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
       [
         input.text(data.title, "the title", 200),
         input.text(data.body, "the message", 10_000),
         audience,
         classId,
+        batchId,
         data.isPinned ? 1 : 0,
         user.id,
       ],
@@ -802,6 +814,11 @@ export const replyDoubtThreadFn = createServerFn({ method: "POST" })
 export interface DirectoryUser extends SessionUser {
   /** For parents: their children. */
   childIds: number[];
+  fatherName: string | null;
+  cnic: string | null;
+  gender: string | null;
+  city: string | null;
+  qualification: string | null;
 }
 
 export const getDirectoryUsersFn = createServerFn({ method: "GET" }).handler(async (): Promise<DirectoryUser[]> => {
@@ -813,14 +830,19 @@ export const getDirectoryUsersFn = createServerFn({ method: "GET" }).handler(asy
       email: string;
       role: SessionUser["role"];
       phone: string | null;
+      father_name: string | null;
+      cnic: string | null;
+      gender: string | null;
+      city: string | null;
+      qualification: string | null;
       roll_no: string | null;
       class_id: number | null;
       class_name: string | null;
       stream: SessionUser["stream"];
       is_active: number;
     }>(
-      `SELECT u.id, u.name, u.email, u.role, u.phone, u.roll_no, u.class_id,
-              c.name AS class_name, c.stream, u.is_active
+      `SELECT u.id, u.name, u.email, u.role, u.phone, u.father_name, u.cnic, u.gender, u.city, u.qualification,
+              u.roll_no, u.class_id, c.name AS class_name, c.stream, u.is_active
        FROM users u LEFT JOIN classes c ON c.id = u.class_id
        ORDER BY u.role ASC, u.name ASC, u.id ASC`,
     ),
@@ -832,6 +854,11 @@ export const getDirectoryUsersFn = createServerFn({ method: "GET" }).handler(asy
     email: r.email,
     role: r.role,
     phone: r.phone,
+    fatherName: r.father_name,
+    cnic: r.cnic,
+    gender: r.gender,
+    city: r.city,
+    qualification: r.qualification,
     rollNo: r.roll_no,
     classId: r.class_id,
     className: r.class_name,

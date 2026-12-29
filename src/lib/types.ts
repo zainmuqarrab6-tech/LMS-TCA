@@ -6,7 +6,7 @@ export type AcademicStream = string;
 /** Payment method of a student who applied and has not sent a payment yet. */
 export const NOT_PAID = "Not paid yet";
 
-export const COURSE_TYPES = ["Computer", "Arts"];
+export const COURSE_TYPES = ["Computer & IT", "Fine Arts", "Academics", "Language"];
 
 export interface SessionUser {
   id: number;
@@ -52,10 +52,13 @@ export interface BatchItem {
   enrolledCount?: number;
   myEnrollment?: {
     id: number;
+    applicationNo: string | null;
     status: "pending" | "approved" | "rejected";
+    paymentConfirmed: boolean;
     transactionId: string | null;
     paymentMethod: string;
     amountPaid: number;
+    preferredTiming: string | null;
     adminNote: string | null;
     createdAt: string;
   } | null;
@@ -63,6 +66,7 @@ export interface BatchItem {
 
 export interface BatchEnrollmentAdminRow {
   id: number;
+  applicationNo: string | null;
   batchId: number;
   batchTitle: string;
   className: string;
@@ -71,10 +75,18 @@ export interface BatchEnrollmentAdminRow {
   studentName: string;
   studentEmail: string;
   studentPhone: string | null;
+  fatherName: string | null;
+  cnic: string | null;
+  city: string | null;
+  qualification: string | null;
+  gender: string | null;
+  preferredTiming: string | null;
+  applicantNotes: string | null;
   rollNo: string | null;
   paymentMethod: string;
   transactionId: string | null;
   amountPaid: number;
+  paymentConfirmed: boolean;
   /** The file itself is loaded only when it is opened. */
   proofFileName: string | null;
   status: "pending" | "approved" | "rejected";
@@ -95,6 +107,7 @@ export interface SubjectItem {
   lessonCount?: number;
   completedCount?: number;
   hasAccess?: boolean;
+  paymentConfirmed?: boolean;
   /** Set while a batch of the student has not started yet. */
   opensAt?: string | null;
 }
@@ -316,6 +329,8 @@ export interface AnnouncementItem {
   audience: "all" | "teachers" | "students" | "parents" | "class";
   classId: number | null;
   className: string | null;
+  batchId?: number | null;
+  batchTitle?: string | null;
   isPinned: boolean;
   authorName: string;
   canDelete: boolean;

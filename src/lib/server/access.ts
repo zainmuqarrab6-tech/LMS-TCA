@@ -3,12 +3,16 @@ import { dbQuery, marks } from "./db";
 import { getLinkedStudentIds } from "./auth";
 import { addDaysPK, parsePK } from "../utils";
 
-/** Classes a student belongs to: the one set by the office and those of approved batches. */
+/** Classes a student belongs to: the one set by the office and those of payment-confirmed approved batches. */
 const STUDENT_CLASSES = `
   SELECT u.id AS student_id, u.class_id FROM users u WHERE u.role = 'student' AND u.class_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM batches p WHERE p.class_id = u.class_id AND p.is_active = 1 AND p.fee_amount > 0)
+    AND NOT EXISTS (SELECT 1 FROM batch_enrollments pe JOIN batches pb ON pb.id = pe.batch_id
+                    WHERE pe.student_id = u.id AND pb.class_id = u.class_id
+                      AND (pe.status != 'approved' OR pe.payment_confirmed = 0))
   UNION
   SELECT be.student_id, b.class_id FROM batch_enrollments be
-  JOIN batches b ON b.id = be.batch_id WHERE be.status = 'approved'`;
+  JOIN batches b ON b.id = be.batch_id WHERE be.status = 'approved' AND be.payment_confirmed = 1`;
 
 export interface ClassAccess {
   /** All classes of the student, also those that are still locked. */
@@ -58,7 +62,9 @@ export async function studentClasses(studentIds: number[]): Promise<ClassAccess>
        SELECT u.id AS student_id, u.class_id, 'office' AS status, TIMESTAMP(c.start_date) AS starts_at, 0 AS started
        FROM users u JOIN classes c ON c.id = u.class_id WHERE u.role = 'student' AND u.class_id IS NOT NULL
        UNION ALL
-       SELECT be.student_id, b.class_id, be.status, TIMESTAMP(b.start_date, b.start_time),
+       SELECT be.student_id, b.class_id,
+              IF(be.status = 'approved' AND be.payment_confirmed = 1, 'approved', 'pending') AS status,
+              TIMESTAMP(b.start_date, b.start_time),
               TIMESTAMP(b.start_date, b.start_time) <= NOW()
        FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
        WHERE be.status IN ('approved', 'pending')
@@ -81,7 +87,7 @@ export async function studentClasses(studentIds: number[]): Promise<ClassAccess>
     const classId = own[0]!.class_id;
     const approved = own.filter((r) => r.status === "approved");
     if (approved.length === 0) {
-      if (own.some((r) => r.status === "office" && !Number(r.paid))) {
+      if (own.some((r) => r.status === "office" && !Number(r.paid)) && !own.some((r) => r.status === "pending")) {
         member.add(classId);
         open.add(classId);
         count(classId, own.find((r) => r.status === "office")!.starts_at);
@@ -153,6 +159,7 @@ export async function liveClassScope(
   return {
     where: `(${of.join(" OR ")}) AND (lc.batch_id IS NULL OR EXISTS (
       SELECT 1 FROM batch_enrollments be WHERE be.batch_id = lc.batch_id AND be.status = 'approved'
+        AND be.payment_confirmed = 1
         AND be.student_id IN (${marks(studentIds)})))`,
     params: [...open, ...waiting.flat(), ...studentIds],
     staff: false,

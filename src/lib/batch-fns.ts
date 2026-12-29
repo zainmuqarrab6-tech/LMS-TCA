@@ -2,18 +2,31 @@ import { createServerFn } from "@tanstack/react-start";
 import * as input from "./input";
 import { NOT_PAID } from "./types";
 import type { AcademicStream, BatchEnrollmentAdminRow, BatchItem } from "./types";
-import { dbExec, dbQuery, transaction } from "./server/db";
+import { dbExec, dbQuery, marks, transaction } from "./server/db";
 import { getRequestHeader } from "@tanstack/react-start/server";
+import { ownStudentIds } from "./server/access";
 import { hashPassword, requireRole, requireUser, setSessionCookie } from "./server/auth";
+import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo } from "./server/enrollment";
 import { countOnce, tooOften } from "./server/limits";
-
-/** Batches (alias "b") that still take students. */
-const OPEN_FOR_NEW = "(b.is_active = 1 AND (b.end_date IS NULL OR b.end_date >= CURDATE()))";
 
 export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): Promise<BatchItem[]> => {
   const user = await requireUser();
-  // A teacher also plans live classes for batches that are closed for new students
-  const staff = user.role === "admin" || user.role === "teacher";
+  const isAdmin = user.role === "admin";
+  const isTeacher = user.role === "teacher";
+  const studentIds = isAdmin || isTeacher ? [] : ((await ownStudentIds(user)) ?? []);
+
+  // Strict isolation: students/parents with no linked students see nothing.
+  if (!isAdmin && !isTeacher && studentIds.length === 0) return [];
+
+  const whereClause = isAdmin
+    ? ""
+    : isTeacher
+      ? "WHERE b.class_id IN (SELECT DISTINCT class_id FROM subjects WHERE teacher_id = ?)"
+      : `WHERE EXISTS (SELECT 1 FROM batch_enrollments m
+                       WHERE m.batch_id = b.id AND m.student_id IN (${marks(studentIds)}))`;
+
+  const params: (string | number)[] = isAdmin ? [] : isTeacher ? [user.id] : studentIds;
+
   const rows = await dbQuery<{
     id: number;
     title: string;
@@ -35,42 +48,46 @@ export const getBatchesFn = createServerFn({ method: "GET" }).handler(async (): 
             TIMESTAMP(b.start_date, b.start_time) AS starts_at,
             TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started, b.end_date, b.description, b.payment_instructions, b.is_active,
             (SELECT COUNT(*) FROM batch_enrollments be
-             WHERE be.batch_id = b.id AND be.status = 'approved') AS enrolled_count
+             WHERE be.batch_id = b.id AND be.status = 'approved' AND be.payment_confirmed = 1) AS enrolled_count
      FROM batches b
      JOIN classes c ON c.id = b.class_id
-     ${
-       staff
-         ? ""
-         : `WHERE ${OPEN_FOR_NEW} OR EXISTS (SELECT 1 FROM batch_enrollments m
-                                             WHERE m.batch_id = b.id AND m.student_id = ?)`
-     }
+     ${whereClause}
      ORDER BY b.is_active DESC, b.start_date DESC, b.id DESC`,
-    staff ? [] : [user.id],
+    params,
   );
 
   const mine = new Map<number, BatchItem["myEnrollment"]>();
-  if (user.role === "student") {
+  if (studentIds.length > 0) {
     const enrollments = await dbQuery<{
       id: number;
+      application_no: string | null;
       batch_id: number;
       status: "pending" | "approved" | "rejected";
+      payment_confirmed: number;
       transaction_id: string | null;
       payment_method: string;
       amount_paid: string;
+      preferred_timing: string | null;
       admin_note: string | null;
       created_at: string;
     }>(
-      `SELECT id, batch_id, status, transaction_id, payment_method, amount_paid, admin_note, created_at
-       FROM batch_enrollments WHERE student_id = ?`,
-      [user.id],
+      `SELECT id, application_no, batch_id, status, payment_confirmed, transaction_id, payment_method,
+              amount_paid, preferred_timing, admin_note, created_at
+       FROM batch_enrollments WHERE student_id IN (${marks(studentIds)})
+       ORDER BY FIELD(status, 'approved', 'pending', 'rejected'), id DESC`,
+      studentIds,
     );
     for (const m of enrollments) {
+      if (mine.has(m.batch_id)) continue;
       mine.set(m.batch_id, {
         id: m.id,
+        applicationNo: m.application_no,
         status: m.status,
+        paymentConfirmed: Boolean(Number(m.payment_confirmed)),
         transactionId: m.transaction_id,
         paymentMethod: m.payment_method,
         amountPaid: Number(m.amount_paid),
+        preferredTiming: m.preferred_timing,
         adminNote: m.admin_note,
         createdAt: m.created_at,
       });
@@ -153,12 +170,6 @@ export const setBatchActiveFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-/** A student without a class gets the class of the batch, so its subjects appear. */
-const SET_CLASS = `UPDATE users u JOIN batch_enrollments be ON be.student_id = u.id
-  JOIN batches b ON b.id = be.batch_id
-  SET u.class_id = COALESCE(u.class_id, b.class_id)
-  WHERE be.batch_id = ? AND be.student_id = ? AND be.status = 'approved'`;
-
 export const requestBatchEnrollmentFn = createServerFn({ method: "POST" })
   .validator(
     (data: {
@@ -179,6 +190,7 @@ export const requestBatchEnrollmentFn = createServerFn({ method: "POST" })
     if (!batch) throw new Error("This batch is closed.");
     const free = Number(batch.fee_amount) === 0;
     const status = free ? "approved" : "pending";
+    const confirmed = free ? 1 : 0;
     const method = free
       ? "Free"
       : input.oneOf(data.paymentMethod, "how you paid", ["JazzCash", "EasyPaisa", "Bank Transfer"] as const);
@@ -194,24 +206,27 @@ export const requestBatchEnrollmentFn = createServerFn({ method: "POST" })
       if (used) throw new Error("This transaction ID was already used. Please check it.");
     }
 
-    const values = [method, reference, Number(batch.fee_amount), proof?.name ?? null, proof?.data ?? null, status];
+    const values = [method, reference, Number(batch.fee_amount), confirmed, proof?.name ?? null, proof?.data ?? null, status];
     await transaction(async (tx) => {
+      const appNo = await generateApplicationNo(tx);
       // A rejected request can be sent again, and one without a payment gets it now
       const again = await dbExec(
         `UPDATE batch_enrollments
-         SET payment_method = ?, transaction_id = ?, amount_paid = ?, proof_file_name = ?, proof_file_data = ?,
-             status = ?, admin_note = NULL, reviewed_by = NULL, reviewed_at = NULL, created_at = NOW()
+         SET payment_method = ?, transaction_id = ?, amount_paid = ?, payment_confirmed = ?,
+             proof_file_name = ?, proof_file_data = ?, status = ?,
+             application_no = COALESCE(application_no, ?),
+             admin_note = NULL, reviewed_by = NULL, reviewed_at = NULL, created_at = NOW()
          WHERE batch_id = ? AND student_id = ? AND (status = 'rejected' OR (status = 'pending' AND payment_method = ?))`,
-        [...values, batchId, user.id, NOT_PAID],
+        [...values, appNo, batchId, user.id, NOT_PAID],
         tx,
       );
       if (again.affectedRows === 0) {
         try {
           await dbExec(
             `INSERT INTO batch_enrollments
-               (payment_method, transaction_id, amount_paid, proof_file_name, proof_file_data, status, batch_id, student_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [...values, batchId, user.id],
+               (payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status, application_no, batch_id, student_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [...values, appNo, batchId, user.id],
             tx,
           );
         } catch (err) {
@@ -231,6 +246,7 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
     await requireRole(["admin"]);
     const rows = await dbQuery<{
       id: number;
+      application_no: string | null;
       batch_id: number;
       batch_title: string;
       class_name: string;
@@ -239,18 +255,28 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       student_name: string;
       student_email: string;
       student_phone: string | null;
+      father_name: string | null;
+      cnic: string | null;
+      city: string | null;
+      qualification: string | null;
+      gender: string | null;
+      preferred_timing: string | null;
+      applicant_notes: string | null;
       roll_no: string | null;
       payment_method: string;
       transaction_id: string | null;
       amount_paid: string;
+      payment_confirmed: number;
       proof_file_name: string | null;
       status: "pending" | "approved" | "rejected";
       admin_note: string | null;
       created_at: string;
     }>(
-      `SELECT be.id, be.batch_id, b.title AS batch_title, c.name AS class_name, b.fee_amount,
-              be.student_id, u.name AS student_name, u.email AS student_email, u.phone AS student_phone, u.roll_no,
-              be.payment_method, be.transaction_id, be.amount_paid,
+      `SELECT be.id, be.application_no, be.batch_id, b.title AS batch_title, c.name AS class_name, b.fee_amount,
+              be.student_id, u.name AS student_name, u.email AS student_email, u.phone AS student_phone,
+              u.father_name, u.cnic, u.city, u.qualification, u.gender,
+              be.preferred_timing, be.applicant_notes, u.roll_no,
+              be.payment_method, be.transaction_id, be.amount_paid, be.payment_confirmed,
               IF(be.proof_file_data IS NULL, NULL, COALESCE(be.proof_file_name, 'receipt')) AS proof_file_name,
               be.status, be.admin_note, be.created_at
        FROM batch_enrollments be
@@ -261,6 +287,7 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
     );
     return rows.map((r) => ({
       id: r.id,
+      applicationNo: r.application_no,
       batchId: r.batch_id,
       batchTitle: r.batch_title,
       className: r.class_name,
@@ -269,10 +296,18 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       studentName: r.student_name,
       studentEmail: r.student_email,
       studentPhone: r.student_phone,
+      fatherName: r.father_name,
+      cnic: r.cnic,
+      city: r.city,
+      qualification: r.qualification,
+      gender: r.gender,
+      preferredTiming: r.preferred_timing,
+      applicantNotes: r.applicant_notes,
       rollNo: r.roll_no,
       paymentMethod: r.payment_method,
       transactionId: r.transaction_id,
       amountPaid: Number(r.amount_paid),
+      paymentConfirmed: Boolean(Number(r.payment_confirmed)),
       proofFileName: r.proof_file_name,
       status: r.status,
       adminNote: r.admin_note,
@@ -303,9 +338,10 @@ export const reviewBatchEnrollmentFn = createServerFn({ method: "POST" })
     await transaction(async (tx) => {
       // Two admins cannot decide the same request twice
       const res = await dbExec(
-        `UPDATE batch_enrollments SET status = ?, admin_note = ?, reviewed_by = ?, reviewed_at = NOW()
+        `UPDATE batch_enrollments
+         SET status = ?, payment_confirmed = IF(? = 'approved', 1, 0), admin_note = ?, reviewed_by = ?, reviewed_at = NOW()
          WHERE id = ? AND status = 'pending'`,
-        [status, note, admin.id, enrollmentId],
+        [status, status, note, admin.id, enrollmentId],
         tx,
       );
       if (res.affectedRows === 0) throw new Error("This request was already decided. Please reload the page.");
@@ -318,7 +354,7 @@ export const reviewBatchEnrollmentFn = createServerFn({ method: "POST" })
         // Approved without an online payment: the student paid at the office
         await dbExec(
           `UPDATE batch_enrollments be JOIN batches b ON b.id = be.batch_id
-           SET be.payment_method = 'Cash at office', be.amount_paid = b.fee_amount
+           SET be.payment_method = 'Cash at office', be.amount_paid = b.fee_amount, be.payment_confirmed = 1
            WHERE be.id = ? AND be.payment_method = ?`,
           [enrollmentId, NOT_PAID],
           tx,
@@ -334,6 +370,7 @@ export const reviewBatchEnrollmentFn = createServerFn({ method: "POST" })
 export interface PublicBatch {
   id: number;
   title: string;
+  classId: number;
   className: string;
   stream: string;
   feeAmount: number;
@@ -342,11 +379,12 @@ export interface PublicBatch {
   description: string | null;
 }
 
-/** For visitors without an account: which batches take students. */
+/** For visitors without an account: which batches take students (without payment details). */
 export const getOpenBatchesFn = createServerFn({ method: "GET" }).handler(async (): Promise<PublicBatch[]> => {
   const rows = await dbQuery<{
     id: number;
     title: string;
+    class_id: number;
     class_name: string;
     stream: string;
     fee_amount: string;
@@ -354,7 +392,7 @@ export const getOpenBatchesFn = createServerFn({ method: "GET" }).handler(async 
     end_date: string | null;
     description: string | null;
   }>(
-    `SELECT b.id, b.title, c.name AS class_name, c.stream, b.fee_amount,
+    `SELECT b.id, b.title, b.class_id, c.name AS class_name, c.stream, b.fee_amount,
             TIMESTAMP(b.start_date, b.start_time) AS starts_at, b.end_date, b.description
      FROM batches b JOIN classes c ON c.id = b.class_id
      WHERE ${OPEN_FOR_NEW} ORDER BY starts_at ASC, b.id ASC`,
@@ -362,6 +400,7 @@ export const getOpenBatchesFn = createServerFn({ method: "GET" }).handler(async 
   return rows.map((r) => ({
     id: r.id,
     title: r.title,
+    classId: r.class_id,
     className: r.class_name,
     stream: r.stream,
     feeAmount: Number(r.fee_amount),
@@ -371,58 +410,253 @@ export const getOpenBatchesFn = createServerFn({ method: "GET" }).handler(async 
   }));
 });
 
+/** Payment instructions for an open batch when an applicant chooses to pay immediately on /apply. */
+export const getBatchPaymentInfoFn = createServerFn({ method: "GET" })
+  .validator((data: { batchId: number }) => data)
+  .handler(async ({ data }): Promise<{ feeAmount: number; paymentInstructions: string | null }> => {
+    const batchId = input.id(data.batchId, "the batch");
+    const [row] = await dbQuery<{ fee_amount: string; payment_instructions: string | null }>(
+      `SELECT b.fee_amount, b.payment_instructions FROM batches b WHERE b.id = ? AND ${OPEN_FOR_NEW}`,
+      [batchId],
+    );
+    if (!row) throw new Error("This batch is closed.");
+    return { feeAmount: Number(row.fee_amount), paymentInstructions: row.payment_instructions };
+  });
+
 /** Makes the student's own account, signs them in and puts them into the batch they applied for. */
 export const applyFn = createServerFn({ method: "POST" })
   .validator(
-    (data: { batchId: number; name: string; email: string; phone: string; password: string; website?: string }) => data,
+    (data: {
+      batchId: number;
+      name: string;
+      email: string;
+      phone: string;
+      password: string;
+      website?: string;
+      fatherName?: string;
+      cnic?: string;
+      gender?: string;
+      city?: string;
+      qualification?: string;
+      address?: string;
+      preferredTiming?: string;
+      applicantNotes?: string;
+      payNow?: boolean;
+      paymentMethod?: string;
+      transactionId?: string;
+      proofFileName?: string | null;
+      proofFileData?: string | null;
+    }) => data,
   )
-  .handler(async ({ data }): Promise<{ batchId: number; mustPay: boolean }> => {
-    // People never see this field, programs that fill in every form do
-    if (data.website) throw new Error("The application could not be sent.");
-    const batchId = input.id(data.batchId, "a batch");
-    const name = input.text(data.name, "your name", 120);
-    const email = input.email(data.email);
-    const phone = input.text(data.phone, "your phone number", 40);
-    if (phone.replace(/\D/g, "").length < 10) throw new Error("The phone number is not complete.");
-    const password = input.password(data.password);
+  .handler(
+    async ({
+      data,
+    }): Promise<{ batchId: number; mustPay: boolean; applicationNo: string; paymentSubmitted: boolean }> => {
+      // People never see this field, programs that fill in every form do
+      if (data.website) throw new Error("The application could not be sent.");
+      const batchId = input.id(data.batchId, "a batch");
+      const name = input.text(data.name, "your name", 120);
+      const email = input.email(data.email);
+      const phone = input.text(data.phone, "your phone number", 40);
+      if (phone.replace(/\D/g, "").length < 10) throw new Error("The phone number is not complete.");
+      const password = input.password(data.password);
 
-    const key = `apply|${(getRequestHeader("x-forwarded-for") || "").split(",")[0]!.trim()}`;
-    if (tooOften(key, 30)) throw new Error("Too many applications. Please try again in 15 minutes.");
-    countOnce(key);
+      const fatherName = input.optionalText(data.fatherName, "Father / Guardian name", 120);
+      const cnic = input.optionalText(data.cnic, "CNIC / B-Form", 20);
+      if (cnic && cnic.replace(/\D/g, "").length !== 13) {
+        throw new Error("CNIC / B-Form must be 13 digits (e.g. 33100-1234567-1).");
+      }
+      const gender = input.optionalText(data.gender, "Gender", 20);
+      const city = input.optionalText(data.city, "City", 80);
+      const qualification = input.optionalText(data.qualification, "Qualification", 120);
+      const address = input.optionalText(data.address, "Address", 255);
+      const preferredTiming = input.optionalText(data.preferredTiming, "Preferred timing", 80);
+      const applicantNotes = input.optionalText(data.applicantNotes, "Notes", 2000);
 
-    const [batch] = await dbQuery<{ fee_amount: string }>(
-      `SELECT b.fee_amount FROM batches b WHERE b.id = ? AND ${OPEN_FOR_NEW}`,
-      [batchId],
-    );
-    if (!batch) throw new Error("This batch does not take students any more. Please choose another.");
-    const mustPay = Number(batch.fee_amount) > 0;
-    const hash = hashPassword(password);
-    const userId = await transaction(async (tx) => {
-      let id: number;
-      try {
-        const res = await dbExec(
-          "INSERT INTO users (name, email, password_hash, role, phone) VALUES (?, ?, ?, 'student', ?)",
-          [name, email, hash, phone],
+      const key = `apply|${(getRequestHeader("x-forwarded-for") || "").split(",")[0]!.trim()}`;
+      if (tooOften(key, 30)) throw new Error("Too many applications. Please try again in 15 minutes.");
+      countOnce(key);
+
+      const [batch] = await dbQuery<{ fee_amount: string }>(
+        `SELECT b.fee_amount FROM batches b WHERE b.id = ? AND ${OPEN_FOR_NEW}`,
+        [batchId],
+      );
+      if (!batch) throw new Error("This batch does not take students any more. Please choose another.");
+      const feeAmount = Number(batch.fee_amount);
+      const mustPay = feeAmount > 0;
+      const paymentSubmitted = Boolean(mustPay && data.payNow);
+
+      const payMethod = !mustPay
+        ? "Free"
+        : paymentSubmitted
+          ? input.oneOf(data.paymentMethod, "how you paid", ["JazzCash", "EasyPaisa", "Bank Transfer"] as const)
+          : NOT_PAID;
+      const transactionId = paymentSubmitted ? input.text(data.transactionId, "the transaction ID", 120) : null;
+      const proof = paymentSubmitted ? input.file(data.proofFileName, data.proofFileData) : null;
+
+      if (transactionId) {
+        const [used] = await dbQuery(
+          "SELECT id FROM batch_enrollments WHERE transaction_id = ? AND payment_method = ? AND status != 'rejected'",
+          [transactionId, payMethod],
+        );
+        if (used) throw new Error("This transaction ID was already used. Please check it.");
+      }
+
+      const hash = hashPassword(password);
+      const { userId, applicationNo } = await transaction(async (tx) => {
+        let id: number;
+        try {
+          const res = await dbExec(
+            `INSERT INTO users (name, email, password_hash, role, phone, father_name, cnic, gender, city, qualification, address)
+             VALUES (?, ?, ?, 'student', ?, ?, ?, ?, ?, ?, ?)`,
+            [name, email, hash, phone, fatherName, cnic, gender, city, qualification, address],
+            tx,
+          );
+          id = res.insertId;
+        } catch (err) {
+          if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
+            throw new Error("This e-mail already has an account. Sign in and join the batch there.");
+          }
+          throw err;
+        }
+        const appNo = await generateApplicationNo(tx);
+        await dbExec(
+          `INSERT INTO batch_enrollments
+             (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            appNo,
+            batchId,
+            id,
+            preferredTiming,
+            applicantNotes,
+            payMethod,
+            transactionId,
+            paymentSubmitted ? feeAmount : 0,
+            mustPay ? 0 : 1,
+            proof?.name ?? null,
+            proof?.data ?? null,
+            mustPay ? "pending" : "approved",
+          ],
           tx,
         );
-        id = res.insertId;
-      } catch (err) {
-        if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
-          throw new Error("This e-mail already has an account. Sign in and join the batch there.");
-        }
-        throw err;
-      }
-      await dbExec(
-        "INSERT INTO batch_enrollments (batch_id, student_id, payment_method, amount_paid, status) VALUES (?, ?, ?, 0, ?)",
-        [batchId, id, mustPay ? NOT_PAID : "Free", mustPay ? "pending" : "approved"],
-        tx,
+        if (!mustPay) await dbExec(SET_CLASS, [batchId, id], tx);
+        return { userId: id, applicationNo: appNo };
+      });
+      setSessionCookie(userId, hash);
+      return { batchId, mustPay, applicationNo, paymentSubmitted };
+    },
+  );
+
+/** Allows an already signed-in student to enroll in another course/batch. */
+export const enrollExistingStudentFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      batchId: number;
+      fatherName?: string;
+      cnic?: string;
+      gender?: string;
+      city?: string;
+      qualification?: string;
+      address?: string;
+      preferredTiming?: string;
+      applicantNotes?: string;
+      payNow?: boolean;
+      paymentMethod?: string;
+      transactionId?: string;
+      proofFileName?: string | null;
+      proofFileData?: string | null;
+    }) => data,
+  )
+  .handler(
+    async ({
+      data,
+    }): Promise<{ batchId: number; mustPay: boolean; applicationNo: string; paymentSubmitted: boolean }> => {
+      const user = await requireRole(["student"]);
+      const batchId = input.id(data.batchId, "a batch");
+      const [batch] = await dbQuery<{ fee_amount: string }>(
+        `SELECT b.fee_amount FROM batches b WHERE b.id = ? AND ${OPEN_FOR_NEW}`,
+        [batchId],
       );
-      if (!mustPay) await dbExec(SET_CLASS, [batchId, id], tx);
-      return id;
-    });
-    setSessionCookie(userId, hash);
-    return { batchId, mustPay };
-  });
+      if (!batch) throw new Error("This batch does not take students any more. Please choose another.");
+
+      const fatherName = input.optionalText(data.fatherName, "Father / Guardian name", 120);
+      const cnic = input.optionalText(data.cnic, "CNIC / B-Form", 20);
+      if (cnic && cnic.replace(/\D/g, "").length !== 13) {
+        throw new Error("CNIC / B-Form must be 13 digits (e.g. 33100-1234567-1).");
+      }
+      const gender = input.optionalText(data.gender, "Gender", 20);
+      const city = input.optionalText(data.city, "City", 80);
+      const qualification = input.optionalText(data.qualification, "Qualification", 120);
+      const address = input.optionalText(data.address, "Address", 255);
+      const preferredTiming = input.optionalText(data.preferredTiming, "Preferred timing", 80);
+      const applicantNotes = input.optionalText(data.applicantNotes, "Notes", 2000);
+
+      const feeAmount = Number(batch.fee_amount);
+      const mustPay = feeAmount > 0;
+      const paymentSubmitted = Boolean(mustPay && data.payNow);
+      const payMethod = !mustPay
+        ? "Free"
+        : paymentSubmitted
+          ? input.oneOf(data.paymentMethod, "how you paid", ["JazzCash", "EasyPaisa", "Bank Transfer"] as const)
+          : NOT_PAID;
+      const transactionId = paymentSubmitted ? input.text(data.transactionId, "the transaction ID", 120) : null;
+      const proof = paymentSubmitted ? input.file(data.proofFileName, data.proofFileData) : null;
+
+      if (transactionId) {
+        const [used] = await dbQuery(
+          `SELECT id FROM batch_enrollments WHERE transaction_id = ? AND payment_method = ?
+             AND status != 'rejected' AND NOT (batch_id = ? AND student_id = ?)`,
+          [transactionId, payMethod, batchId, user.id],
+        );
+        if (used) throw new Error("This transaction ID was already used. Please check it.");
+      }
+
+      const applicationNo = await transaction(async (tx) => {
+        await dbExec(
+          `UPDATE users
+           SET father_name = COALESCE(?, father_name), cnic = COALESCE(?, cnic),
+               gender = COALESCE(?, gender), city = COALESCE(?, city),
+               qualification = COALESCE(?, qualification), address = COALESCE(?, address)
+           WHERE id = ?`,
+          [fatherName, cnic, gender, city, qualification, address, user.id],
+          tx,
+        );
+        const appNo = await generateApplicationNo(tx);
+        try {
+          await dbExec(
+            `INSERT INTO batch_enrollments
+               (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              appNo,
+              batchId,
+              user.id,
+              preferredTiming,
+              applicantNotes,
+              payMethod,
+              transactionId,
+              paymentSubmitted ? feeAmount : 0,
+              mustPay ? 0 : 1,
+              proof?.name ?? null,
+              proof?.data ?? null,
+              mustPay ? "pending" : "approved",
+            ],
+            tx,
+          );
+        } catch (err) {
+          if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
+            throw new Error("You have already enrolled in this batch. Check Batches & Payments.");
+          }
+          throw err;
+        }
+        if (!mustPay) await dbExec(SET_CLASS, [batchId, user.id], tx);
+        return appNo;
+      });
+
+      return { batchId, mustPay, applicationNo, paymentSubmitted };
+    },
+  );
 
 /** The office adds a student: a new account or one that exists, straight into a batch. */
 export const addStudentFn = createServerFn({ method: "POST" })
@@ -480,16 +714,19 @@ export const addStudentFn = createServerFn({ method: "POST" })
         throw err;
       }
       if (!batchId) return { id, waits: false };
+      const appNo = await generateApplicationNo(tx);
       try {
         await dbExec(
           `INSERT INTO batch_enrollments
-             (batch_id, student_id, payment_method, amount_paid, status, reviewed_by, reviewed_at)
-           VALUES (?, ?, ?, ?, ?, ?, IF(? = 'approved', NOW(), NULL))`,
+             (application_no, batch_id, student_id, payment_method, amount_paid, payment_confirmed, status, reviewed_by, reviewed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'approved', NOW(), NULL))`,
           [
+            appNo,
             batchId,
             id,
             fee === 0 ? "Free" : waits ? NOT_PAID : "Cash at office",
             waits ? 0 : fee,
+            waits ? 0 : 1,
             waits ? "pending" : "approved",
             waits ? null : admin.id,
             waits ? "pending" : "approved",

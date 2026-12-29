@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pin, Trash2 } from "lucide-react";
 import { Field, ListState, PageTitle, areaCls, dangerBtn, inputCls, primaryBtn, save } from "@/components/ui";
+import { getBatchesFn } from "@/lib/batch-fns";
 import { getClassesFn } from "@/lib/lms-fns";
 import { createAnnouncementFn, deleteAnnouncementFn, getAnnouncementsFn } from "@/lib/portal-fns";
 import { formatDateTimePK } from "@/lib/utils";
@@ -42,7 +43,9 @@ function AnnouncementsPage() {
                   {a.title}
                 </h3>
                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
-                  {a.audience === "class" ? a.className : AUDIENCE[a.audience]}
+                  {a.audience === "class"
+                    ? `${a.className}${a.batchTitle ? ` — ${a.batchTitle}` : ""}`
+                    : AUDIENCE[a.audience]}
                 </span>
               </div>
               <p className="whitespace-pre-line break-words text-sm leading-relaxed text-slate-700">{a.body}</p>
@@ -78,6 +81,7 @@ function PostForm() {
   const [body, setBody] = useState("");
   const [audience, setAudience] = useState<AnnouncementItem["audience"]>("all");
   const [classId, setClassId] = useState("");
+  const [batchId, setBatchId] = useState("");
   const [isPinned, setIsPinned] = useState(false);
   const [busy, setBusy] = useState(false);
   const classes = useQuery({
@@ -85,6 +89,12 @@ function PostForm() {
     queryFn: () => getClassesFn(),
     enabled: audience === "class",
   });
+  const batches = useQuery({
+    queryKey: ["batches"],
+    queryFn: () => getBatchesFn(),
+    enabled: audience === "class" && Boolean(classId),
+  });
+  const classBatches = (batches.data ?? []).filter((b) => String(b.classId) === classId);
   return (
     <form
       className="lms-card space-y-4 p-4"
@@ -92,13 +102,24 @@ function PostForm() {
         e.preventDefault();
         setBusy(true);
         const ok = await save(
-          () => createAnnouncementFn({ data: { title, body, audience, classId: Number(classId) || null, isPinned } }),
+          () =>
+            createAnnouncementFn({
+              data: {
+                title,
+                body,
+                audience,
+                classId: Number(classId) || null,
+                batchId: audience === "class" && Number(batchId) ? Number(batchId) : null,
+                isPinned,
+              },
+            }),
           "Announcement posted.",
           "The announcement could not be posted.",
         );
         if (ok) {
           setTitle("");
           setBody("");
+          setBatchId("");
           setIsPinned(false);
           await queryClient.invalidateQueries({ queryKey: ["announcements"] });
         }
@@ -110,7 +131,14 @@ function PostForm() {
           <input required maxLength={200} className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} />
         </Field>
         <Field label="Who should see it">
-          <select className={inputCls} value={audience} onChange={(e) => setAudience(e.target.value as AnnouncementItem["audience"])}>
+          <select
+            className={inputCls}
+            value={audience}
+            onChange={(e) => {
+              setAudience(e.target.value as AnnouncementItem["audience"]);
+              setBatchId("");
+            }}
+          >
             {Object.entries(AUDIENCE).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -119,16 +147,36 @@ function PostForm() {
           </select>
         </Field>
         {audience === "class" && (
-          <Field label="Course">
-            <select required className={inputCls} value={classId} onChange={(e) => setClassId(e.target.value)}>
-              <option value="">Choose a course</option>
-              {classes.data?.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <>
+            <Field label="Course">
+              <select
+                required
+                className={inputCls}
+                value={classId}
+                onChange={(e) => {
+                  setClassId(e.target.value);
+                  setBatchId("");
+                }}
+              >
+                <option value="">Choose a course</option>
+                {classes.data?.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Batch (Optional — strict isolation)" className="sm:col-span-3">
+              <select className={inputCls} value={batchId} onChange={(e) => setBatchId(e.target.value)}>
+                <option value="">All confirmed students in this course</option>
+                {classBatches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    Only batch: {b.title}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </>
         )}
       </div>
       <Field label="Message">

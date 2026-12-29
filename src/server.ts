@@ -1,12 +1,19 @@
 import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server";
 import type { Register } from "@tanstack/react-router";
+import { handlePublicApi } from "./lib/server/public-api";
 
 const fetchHandler = createStartHandler({
   handler: defaultStreamHandler,
 });
 
 export default {
-  fetch: fetchHandler,
+  fetch(request: Request, ...args: unknown[]) {
+    const pathname = new URL(request.url).pathname;
+    if (pathname.startsWith("/api/public/")) {
+      return handlePublicApi(request);
+    }
+    return (fetchHandler as (...a: unknown[]) => unknown)(request, ...args);
+  },
 };
 
 declare module "@tanstack/react-router" {

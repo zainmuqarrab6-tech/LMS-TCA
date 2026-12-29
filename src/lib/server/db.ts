@@ -1,5 +1,6 @@
 import mysql from "mysql2/promise";
 import { hashPassword } from "./password";
+import { ACADEMY_COURSES } from "../academy-courses";
 import schemaSql from "../../../database/schema.sql?raw";
 
 /** A failed query. Browsers get this short text; the details go to the server log only. */
@@ -50,7 +51,59 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["assignment_submissions", "submission_file_mime", "VARCHAR(120) NULL"],
   ["assignment_submissions", "submission_file_data", "LONGTEXT NULL"],
   ["lesson_progress", "watch_percent", "INT NOT NULL DEFAULT 100"],
+  ["users", "father_name", "VARCHAR(120) NULL"],
+  ["users", "cnic", "VARCHAR(20) NULL"],
+  ["users", "gender", "VARCHAR(20) NULL"],
+  ["users", "city", "VARCHAR(80) NULL"],
+  ["users", "qualification", "VARCHAR(120) NULL"],
+  ["users", "address", "VARCHAR(255) NULL"],
+  ["batch_enrollments", "application_no", "VARCHAR(40) NULL"],
+  ["batch_enrollments", "preferred_timing", "VARCHAR(80) NULL"],
+  ["batch_enrollments", "applicant_notes", "TEXT NULL"],
+  ["batch_enrollments", "payment_confirmed", "TINYINT(1) NOT NULL DEFAULT 0"],
+  ["announcements", "batch_id", "INT NULL"],
 ];
+
+/** Ensures all official courses from The Century Academy website exist in classes + subjects. */
+export async function syncAcademyCourses(runner?: Runner): Promise<{
+  addedCourses: number;
+  addedSubjects: number;
+  total: number;
+}> {
+  const exec = runner ?? getPool();
+  let addedCourses = 0;
+  let addedSubjects = 0;
+  for (const course of ACADEMY_COURSES) {
+    const [existing] = await exec.execute(
+      "SELECT id FROM classes WHERE LOWER(name) = LOWER(?) LIMIT 1",
+      [course.title],
+    );
+    const existingRows = existing as mysql.RowDataPacket[];
+    let classId: number;
+    if (existingRows.length > 0) {
+      classId = Number(existingRows[0]!["id"]);
+    } else {
+      const [inserted] = await exec.execute(
+        "INSERT INTO classes (name, stream, session_year) VALUES (?, ?, '2026-2027')",
+        [course.title, course.stream],
+      );
+      classId = Number((inserted as mysql.ResultSetHeader).insertId);
+      addedCourses++;
+    }
+    const [subRows] = await exec.execute(
+      "SELECT id FROM subjects WHERE class_id = ? LIMIT 1",
+      [classId],
+    );
+    if ((subRows as mysql.RowDataPacket[]).length === 0) {
+      await exec.execute(
+        "INSERT INTO subjects (class_id, code, name, description) VALUES (?, ?, ?, ?)",
+        [classId, course.code, course.title, course.summary],
+      );
+      addedSubjects++;
+    }
+  }
+  return { addedCourses, addedSubjects, total: ACADEMY_COURSES.length };
+}
 
 async function prepareDatabase(): Promise<void> {
   const connection = await getPool().getConnection();
@@ -86,6 +139,15 @@ async function prepareDatabase(): Promise<void> {
     const [platform] = await connection.query<mysql.RowDataPacket[]>("SHOW COLUMNS FROM live_classes LIKE 'platform'");
     if (String(platform[0]?.["Type"]).startsWith("enum")) {
       await connection.query("ALTER TABLE live_classes MODIFY platform VARCHAR(40) NOT NULL DEFAULT 'Zoom'");
+    }
+
+    // Backfill payment_confirmed for previously approved enrollments
+    await connection.query(
+      "UPDATE batch_enrollments SET payment_confirmed = 1 WHERE status = 'approved' AND payment_confirmed = 0",
+    );
+
+    if (process.env["NODE_ENV"] !== "test") {
+      await syncAcademyCourses(connection);
     }
 
     const email = (process.env["ADMIN_EMAIL"] || "").trim().toLowerCase();

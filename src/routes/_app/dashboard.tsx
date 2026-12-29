@@ -3,7 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import {
   BookOpen,
   CalendarCheck,
+  CheckCircle2,
   ClipboardList,
+  Clock,
+  Lock,
   Megaphone,
   MessageSquare,
   Receipt,
@@ -14,6 +17,7 @@ import { JoinLive } from "@/components/JoinLive";
 import { ListState } from "@/components/ui";
 import { getDashboardSummaryFn } from "@/lib/auth-fns";
 import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
+import { NOT_PAID } from "@/lib/types";
 import { formatCurrencyPKR, formatDateTimePK } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/dashboard")({
@@ -75,6 +79,145 @@ function DashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* Student / Parent Enrollment & Payment Confirmation Gate Status */}
+      {(user.role === "student" || user.role === "parent") && (
+        <section className="lms-card space-y-4 p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-lg font-bold text-academy-navy">
+                My Enrollment &amp; Batch Access Status
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Your account is active. Batch lectures unlock strictly after fee payment confirmation.
+              </p>
+            </div>
+            {user.role === "student" && (
+              <Link
+                to="/apply"
+                className="inline-flex min-h-10 items-center rounded-xl border border-academy-royal/30 bg-blue-50 px-3.5 text-xs font-bold text-academy-royal hover:bg-blue-100"
+              >
+                + Enroll in Another Course
+              </Link>
+            )}
+          </div>
+
+          {!data?.enrollments?.length ? (
+            <div className="rounded-xl border border-dashed border-border bg-slate-50 p-5 text-center">
+              <p className="text-sm text-muted-foreground">
+                You are not enrolled in any batch yet.
+              </p>
+              {user.role === "student" && (
+                <Link
+                  to="/apply"
+                  className="mt-3 inline-flex min-h-10 items-center rounded-xl bg-academy-navy px-4 text-xs font-bold text-white hover:bg-academy-navy-light"
+                >
+                  Apply for a Course
+                </Link>
+              )}
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {data.enrollments.map((enr) => {
+                const confirmed = enr.status === "approved" && enr.paymentConfirmed;
+                const unpaid = enr.status === "pending" && enr.paymentMethod === NOT_PAID;
+                const underCheck = enr.status === "pending" && !unpaid;
+                return (
+                  <div
+                    key={enr.id}
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-white p-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wide text-academy-royal">
+                          {enr.className}
+                        </span>
+                        {enr.applicationNo && (
+                          <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                            {enr.applicationNo}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-display text-base font-bold text-academy-navy">{enr.batchTitle}</h3>
+                      <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-semibold">
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                          Account: Active
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 ${
+                            confirmed
+                              ? "bg-emerald-50 text-emerald-700"
+                              : enr.status === "rejected"
+                                ? "bg-rose-50 text-rose-700"
+                                : "bg-amber-50 text-amber-800"
+                          }`}
+                        >
+                          Payment:{" "}
+                          {confirmed
+                            ? "Confirmed"
+                            : enr.status === "rejected"
+                              ? "Rejected"
+                              : underCheck
+                                ? "Under Verification"
+                                : "Pending"}
+                        </span>
+                      </div>
+                      <p className="flex items-center gap-1.5 pt-1 text-xs text-slate-600">
+                        {confirmed ? (
+                          enr.hasStarted ? (
+                            <>
+                              <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600" />
+                              Batch Active &amp; Unlocked
+                            </>
+                          ) : (
+                            <>
+                              <Clock className="size-3.5 shrink-0 text-emerald-600" />
+                              Starts {formatDateTimePK(enr.startsAt)}
+                            </>
+                          )
+                        ) : (
+                          <>
+                            <Lock className="size-3.5 shrink-0 text-amber-600" />
+                            Batch Locked until payment is confirmed
+                          </>
+                        )}
+                      </p>
+                      {enr.adminNote && (
+                        <p className="text-xs italic text-slate-500">Office note: {enr.adminNote}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {confirmed && enr.hasStarted ? (
+                        <Link
+                          to="/courses"
+                          className="inline-flex min-h-9 items-center rounded-lg bg-academy-navy px-3 text-xs font-bold text-white hover:bg-academy-navy-light"
+                        >
+                          Open Lectures
+                        </Link>
+                      ) : unpaid || enr.status === "rejected" ? (
+                        <Link
+                          to="/batches"
+                          search={{ pay: enr.batchId }}
+                          className="inline-flex min-h-9 items-center rounded-lg bg-amber-500 px-3 text-xs font-bold text-white hover:bg-amber-600"
+                        >
+                          {enr.status === "rejected" ? "Submit Payment Again" : "Submit Fee Payment"}
+                        </Link>
+                      ) : (
+                        <Link
+                          to="/batches"
+                          className="inline-flex min-h-9 items-center rounded-lg border border-border px-3 text-xs font-semibold text-academy-navy hover:bg-slate-50"
+                        >
+                          View Status
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Stat Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

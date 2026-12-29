@@ -28,8 +28,20 @@ function CoursesPage() {
     <div className="space-y-6">
       <PageTitle title="Courses & Lectures" note="A new week opens every 7 days from the start of your batch." />
       {!subject ? (
-        <div className="lms-card">
-          <ListState query={subjects} empty="No courses yet." />
+        <div className="lms-card space-y-4 p-6 text-center">
+          <ListState
+            query={subjects}
+            empty={
+              user.role === "student"
+                ? "You are not enrolled in any course yet. Apply for a batch to view your course lectures."
+                : "No courses yet."
+            }
+          />
+          {user.role === "student" && !subjects.isLoading && (
+            <Link to="/apply" className={primaryBtn}>
+              Enroll in a Course
+            </Link>
+          )}
         </div>
       ) : (
         <>
@@ -68,26 +80,42 @@ function CoursesPage() {
           </div>
           {subject.hasAccess ? (
             <Lectures key={subject.id} subject={subject} />
-          ) : (
+          ) : subject.paymentConfirmed && subject.opensAt ? (
             <>
-            <div className="lms-card space-y-4 p-5 text-center sm:p-8">
-              <Lock className="mx-auto size-8 text-amber-600" />
-              <h2 className="font-display text-xl font-bold text-academy-navy">
-                {subject.opensAt ? `Opens on ${formatDateTimePK(subject.opensAt)}` : "These lectures are locked"}
-              </h2>
-              <p className="mx-auto max-w-md text-sm text-muted-foreground">
-                {subject.opensAt
-                  ? "The batch has not started yet. Week 1 opens by itself at this time."
-                  : user.role === "parent"
-                  ? "They open when the batch payment is approved. Your child can send the payment details."
-                  : "They open when your batch payment is approved."}
-              </p>
-              <Link to={subject.opensAt ? "/live-classes" : "/batches"} className={primaryBtn}>
-                {subject.opensAt ? "Live classes" : "Go to batches"}
-              </Link>
-            </div>
-            <Outline key={subject.id} subject={subject} />
+              <div className="lms-card space-y-4 p-5 text-center sm:p-8">
+                <Lock className="mx-auto size-8 text-emerald-600" />
+                <h2 className="font-display text-xl font-bold text-academy-navy">
+                  Payment Confirmed — Batch Opens on {formatDateTimePK(subject.opensAt)}
+                </h2>
+                <p className="mx-auto max-w-md text-sm text-muted-foreground">
+                  Your fee payment is confirmed and your seat is reserved. Week 1 lectures unlock automatically at the
+                  batch start time.
+                </p>
+                <Link to="/live-classes" className={primaryBtn}>
+                  View Live Class Schedule
+                </Link>
+              </div>
+              <Outline key={subject.id} subject={subject} />
             </>
+          ) : (
+            <div className="lms-card space-y-4 border-amber-200 bg-amber-50/40 p-6 text-center sm:p-10">
+              <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+                <Lock className="size-7" />
+              </div>
+              <h2 className="font-display text-xl font-bold text-academy-navy">
+                Account Active — Waiting for Payment Confirmation
+              </h2>
+              <p className="mx-auto max-w-lg text-sm leading-relaxed text-slate-600">
+                {user.role === "parent"
+                  ? "This course outline, lectures, assignments, and quizzes stay strictly locked until the batch fee payment is confirmed by The Century Academy office."
+                  : "Your LMS account is active, but this batch's curriculum, lectures, notes, assignments, and quizzes stay locked until the academy office confirms your fee payment."}
+              </p>
+              <div className="flex flex-wrap justify-center gap-3 pt-1">
+                <Link to="/batches" className={primaryBtn}>
+                  Submit / Check Payment
+                </Link>
+              </div>
+            </div>
           )}
         </>
       )}

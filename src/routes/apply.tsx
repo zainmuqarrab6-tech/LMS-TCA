@@ -1,12 +1,22 @@
 import { useEffect, useState } from "react";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Field, ListState, inputCls, primaryBtn, save } from "@/components/ui";
-import { applyFn, getOpenBatchesFn, type PublicBatch } from "@/lib/batch-fns";
-import { cn, formatCurrencyPKR, formatDatePK, formatDateTimePK } from "@/lib/utils";
+import { toast } from "sonner";
+import { ArrowLeft, ArrowRight, CheckCircle2, Lock, Upload } from "lucide-react";
+import { Field, ListState, areaCls, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
+import { getCurrentUserFn } from "@/lib/auth-fns";
+import {
+  applyFn,
+  enrollExistingStudentFn,
+  getBatchPaymentInfoFn,
+  getOpenBatchesFn,
+  type PublicBatch,
+} from "@/lib/batch-fns";
+import { COURSE_TYPES } from "@/lib/types";
+import { cn, formatCurrencyPKR, formatDatePK, formatDateTimePK, readFile } from "@/lib/utils";
 
 export const Route = createFileRoute("/apply")({
-  head: () => ({ meta: [{ title: "Apply for a batch: The Century Academy" }] }),
+  head: () => ({ meta: [{ title: "Apply & Enroll: The Century Academy LMS" }] }),
   component: ApplyPage,
 });
 
@@ -14,146 +24,665 @@ const words = (text: string) =>
   text
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((w) => w.length > 1 && !["course", "courses", "class", "classes", "batch", "to", "and", "the", "basic", "one"].includes(w));
+    .filter(
+      (w) =>
+        w.length > 1 &&
+        !["course", "courses", "class", "classes", "batch", "to", "and", "the", "basic", "one"].includes(w),
+    );
 
 /** Is this batch about the course that was chosen on the website? */
 const fits = (batch: PublicBatch, course: string) => {
+  if (!course) return false;
   const own = words(`${batch.title} ${batch.className}`);
   return words(course).some((w) => own.includes(w));
 };
 
+function formatCnic(raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 13);
+  if (digits.length <= 5) return digits;
+  if (digits.length <= 12) return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+  return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`;
+}
+
 function ApplyPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [form, setForm] = useState({ batchId: 0, name: "", phone: "", email: "", password: "", website: "" });
-  const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
+  const currentUser = useQuery({ queryKey: ["current-user"], queryFn: () => getCurrentUserFn() });
+  const isLoggedInStudent = currentUser.data?.role === "student";
+
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [streamFilter, setStreamFilter] = useState<string>("All");
+  const [form, setForm] = useState({
+    batchId: 0,
+    name: "",
+    fatherName: "",
+    cnic: "",
+    gender: "Male",
+    phone: "",
+    city: "Faisalabad",
+    qualification: "Matric / O-Level",
+    preferredTiming: "Evening (2:30 PM - 7:30 PM)",
+    address: "",
+    applicantNotes: "",
+    email: "",
+    password: "",
+    confirmPassword: "",
+    payNow: false,
+    paymentMethod: "JazzCash",
+    transactionId: "",
+    declared: false,
+    website: "",
+  });
+  const [proof, setProof] = useState<File | null>(null);
+  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
+    setForm((f) => ({ ...f, [key]: value }));
+
   const [course, setCourse] = useState("");
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+
   const batches = useQuery({ queryKey: ["open-batches"], queryFn: () => getOpenBatchesFn() });
 
-  // The website hands over what was already typed there. The part after "#" never reaches a server log.
+  // Read course/name/phone from hash or search query.
   useEffect(() => {
-    const given = new URLSearchParams(window.location.hash.slice(1));
-    setCourse(given.get("course") ?? "");
-    setForm((f) => ({ ...f, name: given.get("name") || f.name, phone: given.get("phone") || f.phone }));
-    if (window.location.hash) window.history.replaceState(window.history.state, "", window.location.pathname);
+    const hashParams = new URLSearchParams(window.location.hash.slice(1));
+    const searchParams = new URLSearchParams(window.location.search);
+    const incomingCourse = hashParams.get("course") || searchParams.get("course") || "";
+    const incomingName = hashParams.get("name") || searchParams.get("name") || "";
+    const incomingPhone = hashParams.get("phone") || searchParams.get("phone") || "";
+    setCourse(incomingCourse);
+    setForm((f) => ({
+      ...f,
+      name: incomingName || f.name,
+      phone: incomingPhone || f.phone,
+    }));
+    if (window.location.hash) {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    }
     setReady(true);
   }, []);
 
-  const matching = batches.data?.filter((b) => fits(b, course)) ?? [];
-  const list = [...matching, ...(batches.data?.filter((b) => !matching.includes(b)) ?? [])];
-  const chosen = form.batchId || (matching.length === 1 ? matching[0]!.id : 0);
+  const allBatches = batches.data ?? [];
+  const matching = allBatches.filter((b) => fits(b, course));
+  const orderedBatches = [...matching, ...allBatches.filter((b) => !matching.includes(b))];
+  const visibleBatches =
+    streamFilter === "All"
+      ? orderedBatches
+      : orderedBatches.filter((b) => b.stream.toLowerCase() === streamFilter.toLowerCase());
+
+  const chosenId = form.batchId || (matching.length === 1 ? matching[0]!.id : 0);
+  const chosenBatch = allBatches.find((b) => b.id === chosenId) ?? null;
+  const mustPay = Boolean(chosenBatch && chosenBatch.feeAmount > 0);
+
+  const paymentInfo = useQuery({
+    queryKey: ["batch-payment-info", chosenId],
+    queryFn: () => getBatchPaymentInfoFn({ data: { batchId: chosenId } }),
+    enabled: Boolean(step === 3 && chosenId > 0 && mustPay && form.payNow),
+  });
+
+  function canAdvanceStep1() {
+    if (!chosenBatch) {
+      toast.error("Please select a batch to continue.");
+      return false;
+    }
+    return true;
+  }
+
+  function canAdvanceStep2() {
+    if (!isLoggedInStudent) {
+      if (!form.name.trim()) {
+        toast.error("Please enter your full name.");
+        return false;
+      }
+      if (!form.phone.trim() || form.phone.replace(/\D/g, "").length < 10) {
+        toast.error("Please enter a valid 10+ digit mobile / WhatsApp number.");
+        return false;
+      }
+    }
+    if (form.cnic.trim() && form.cnic.replace(/\D/g, "").length !== 13) {
+      toast.error("CNIC / B-Form must be 13 digits (e.g. 33100-1234567-1).");
+      return false;
+    }
+    return true;
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!chosenBatch) {
+      toast.error("Please choose a batch.");
+      return;
+    }
+    if (!isLoggedInStudent && form.password !== form.confirmPassword) {
+      toast.error("Password and confirm password do not match.");
+      return;
+    }
+    if (!form.declared) {
+      toast.error("Please accept the enrollment declaration.");
+      return;
+    }
+
+    setBusy(true);
+    let result: { batchId: number; mustPay: boolean; applicationNo: string; paymentSubmitted: boolean } | null = null;
+    await save(
+      async () => {
+        const proofData = form.payNow && proof ? await readFile(proof) : null;
+        if (isLoggedInStudent) {
+          result = await enrollExistingStudentFn({
+            data: {
+              batchId: chosenBatch.id,
+              fatherName: form.fatherName,
+              cnic: form.cnic,
+              gender: form.gender,
+              city: form.city,
+              qualification: form.qualification,
+              address: form.address,
+              preferredTiming: form.preferredTiming,
+              applicantNotes: form.applicantNotes,
+              payNow: mustPay && form.payNow,
+              paymentMethod: form.paymentMethod,
+              transactionId: form.transactionId,
+              proofFileName: proof?.name ?? null,
+              proofFileData: proofData,
+            },
+          });
+        } else {
+          result = await applyFn({
+            data: {
+              batchId: chosenBatch.id,
+              name: form.name,
+              fatherName: form.fatherName,
+              cnic: form.cnic,
+              gender: form.gender,
+              phone: form.phone,
+              city: form.city,
+              qualification: form.qualification,
+              address: form.address,
+              preferredTiming: form.preferredTiming,
+              applicantNotes: form.applicantNotes,
+              email: form.email,
+              password: form.password,
+              payNow: mustPay && form.payNow,
+              paymentMethod: form.paymentMethod,
+              transactionId: form.transactionId,
+              proofFileName: proof?.name ?? null,
+              proofFileData: proofData,
+              website: form.website,
+            },
+          });
+        }
+      },
+      null,
+      "The application could not be sent. Please check your details and try again.",
+    );
+    setBusy(false);
+    const done = result as {
+      batchId: number;
+      mustPay: boolean;
+      applicationNo: string;
+      paymentSubmitted: boolean;
+    } | null;
+    if (!done) return;
+
+    toast.success(
+      done.mustPay
+        ? `Application ${done.applicationNo} received! Your account is active — batch unlocks after payment confirmation.`
+        : `Application ${done.applicationNo} confirmed!`,
+    );
+    queryClient.clear();
+    if (done.mustPay && !done.paymentSubmitted) {
+      await navigate({ to: "/batches", search: { pay: done.batchId } });
+    } else {
+      await navigate({ to: "/dashboard" });
+    }
+  }
 
   return (
     <div className="min-h-dvh bg-background p-4 sm:p-8">
-      <div className="mx-auto max-w-2xl space-y-6">
-        <div className="flex items-center gap-3">
-          <img src="/century-logo.png" alt="" className="size-14 shrink-0 rounded-xl bg-white object-contain p-1.5 shadow" />
-          <div className="min-w-0">
-            <h1 className="font-display text-xl font-bold text-academy-navy sm:text-2xl">Apply for a batch</h1>
-            <p className="text-sm text-muted-foreground">The Century Academy, online learning</p>
+      <div className="mx-auto max-w-3xl space-y-6">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <img
+              src="/century-logo.png"
+              alt="The Century Academy"
+              className="size-14 shrink-0 rounded-xl bg-white object-contain p-1.5 shadow"
+            />
+            <div className="min-w-0">
+              <h1 className="font-display text-xl font-bold text-academy-navy sm:text-2xl">
+                {isLoggedInStudent ? "Enroll in Another Batch" : "Apply & Enroll Online"}
+              </h1>
+              <p className="text-sm text-muted-foreground">The Century Academy LMS — Digital Enrollment Portal</p>
+            </div>
           </div>
+          {isLoggedInStudent && (
+            <Link to="/dashboard" className={plainBtn}>
+              Back to Dashboard
+            </Link>
+          )}
         </div>
 
         {course && (
           <p className="break-words rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-            Your application for <strong>{course}</strong> has reached the office.{" "}
+            Selected course: <strong>{course}</strong>.{" "}
             {batches.data && matching.length === 0
-              ? "No online batch of this course is open right now. The office will contact you."
-              : "One more step: choose your batch and a password for your online lectures."}
+              ? "No open online batch for this exact course right now — you can select another open batch below or contact the academy office."
+              : "Complete the 3 quick steps below to submit your application."}
           </p>
         )}
 
-        {!list.length ? (
+        {/* Step Indicator */}
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { n: 1 as const, label: "1. Select Batch" },
+            { n: 2 as const, label: "2. Student Profile" },
+            { n: 3 as const, label: isLoggedInStudent ? "3. Fee & Confirm" : "3. Account & Fee" },
+          ].map((s) => (
+            <button
+              key={s.n}
+              type="button"
+              onClick={() => {
+                if (s.n < step) setStep(s.n);
+              }}
+              className={cn(
+                "min-h-11 rounded-xl border px-3 text-xs font-bold transition sm:text-sm",
+                step === s.n
+                  ? "border-academy-navy bg-academy-navy text-white"
+                  : step > s.n
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 cursor-pointer"
+                    : "border-border bg-white text-muted-foreground",
+              )}
+            >
+              {step > s.n && <CheckCircle2 className="mr-1 inline size-3.5" />}
+              {s.label}
+            </button>
+          ))}
+        </div>
+
+        {!allBatches.length ? (
           <div className="lms-card">
-            <ListState query={batches} empty="No batch is taking students online right now. Please contact the academy office." />
+            <ListState
+              query={batches}
+              empty="No batch is taking students online right now. Please contact the academy office."
+            />
           </div>
         ) : (
-          <form
-            className="lms-card space-y-5 p-4 sm:p-6"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              let result: Awaited<ReturnType<typeof applyFn>> | null = null;
-              await save(
-                async () => {
-                  result = await applyFn({ data: { ...form, batchId: chosen } });
-                },
-                "Your account is ready.",
-                "The application could not be sent. Please try again.",
-              );
-              setBusy(false);
-              const done = result as Awaited<ReturnType<typeof applyFn>> | null;
-              if (!done) return;
-              queryClient.clear();
-              if (done.mustPay) await navigate({ to: "/batches", search: { pay: done.batchId } });
-              else await navigate({ to: "/courses" });
-            }}
-          >
-            <fieldset className="min-w-0 space-y-2">
-              <legend className="mb-1.5 text-sm font-medium">Choose your batch</legend>
-              {list.map((b) => (
-                <label
-                  key={b.id}
-                  className={cn(
-                    "flex cursor-pointer items-start gap-3 rounded-xl border p-3",
-                    chosen === b.id ? "border-academy-royal bg-blue-50" : "border-border bg-white",
+          <form className="lms-card space-y-6 p-4 sm:p-6" onSubmit={handleSubmit}>
+            {/* STEP 1 */}
+            {step === 1 && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-1.5">
+                  {["All", ...COURSE_TYPES].map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setStreamFilter(t)}
+                      className={cn(
+                        "min-h-9 cursor-pointer rounded-full px-3.5 text-xs font-bold transition",
+                        streamFilter === t
+                          ? "bg-academy-navy text-white"
+                          : "border border-border bg-white text-slate-700 hover:bg-slate-50",
+                      )}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+
+                {!visibleBatches.length ? (
+                  <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-muted-foreground">
+                    No open batches under <strong>{streamFilter}</strong> right now. Try selecting{" "}
+                    <strong>All</strong>.
+                  </p>
+                ) : (
+                  <fieldset className="min-w-0 space-y-2.5">
+                    <legend className="mb-1 text-sm font-semibold text-academy-navy">Choose Your Course Batch</legend>
+                    {visibleBatches.map((b) => (
+                      <label
+                        key={b.id}
+                        className={cn(
+                          "flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition",
+                          chosenId === b.id
+                            ? "border-academy-royal bg-blue-50/70 ring-1 ring-academy-royal/30"
+                            : "border-border bg-white hover:border-academy-royal/40",
+                        )}
+                      >
+                        <input
+                          type="radio"
+                          name="batch"
+                          required
+                          className="mt-1 size-4 shrink-0"
+                          checked={chosenId === b.id}
+                          onChange={() => set("batchId", b.id)}
+                        />
+                        <span className="min-w-0 flex-1 space-y-1">
+                          <span className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="break-words font-display text-base font-bold text-academy-navy">
+                              {b.title}
+                            </span>
+                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-academy-navy">
+                              {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
+                            </span>
+                          </span>
+                          <span className="block break-words text-xs font-semibold text-academy-royal">
+                            {b.className} • {b.stream}
+                          </span>
+                          {b.description && (
+                            <span className="block break-words text-xs text-slate-600">{b.description}</span>
+                          )}
+                          <span className="block text-xs text-slate-500">
+                            Starts{" "}
+                            {b.startsAt.endsWith("00:00:00") ? formatDatePK(b.startsAt) : formatDateTimePK(b.startsAt)}
+                            {b.endDate ? ` — Ends ${formatDatePK(b.endDate)}` : ""}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    className={primaryBtn}
+                    onClick={() => {
+                      if (canAdvanceStep1()) setStep(2);
+                    }}
+                  >
+                    Next: Student Profile <ArrowRight className="size-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 2 */}
+            {step === 2 && (
+              <div className="space-y-4">
+                <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+                  Selected Batch: <strong>{chosenBatch?.title}</strong> ({chosenBatch?.className})
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {!isLoggedInStudent && (
+                    <>
+                      <Field label="Student Full Name *">
+                        <input
+                          required
+                          maxLength={120}
+                          autoComplete="name"
+                          className={inputCls}
+                          value={form.name}
+                          onChange={(e) => set("name", e.target.value)}
+                        />
+                      </Field>
+                      <Field label="Mobile / WhatsApp Number *">
+                        <input
+                          required
+                          type="tel"
+                          maxLength={40}
+                          autoComplete="tel"
+                          placeholder="03XX-XXXXXXX"
+                          className={inputCls}
+                          value={form.phone}
+                          onChange={(e) => set("phone", e.target.value)}
+                        />
+                      </Field>
+                    </>
                   )}
-                >
+                  <Field label="Father / Guardian Name">
+                    <input
+                      maxLength={120}
+                      className={inputCls}
+                      value={form.fatherName}
+                      onChange={(e) => set("fatherName", e.target.value)}
+                    />
+                  </Field>
+                  <Field label="CNIC / B-Form (13 digits)">
+                    <input
+                      maxLength={15}
+                      placeholder="33100-1234567-1"
+                      className={inputCls}
+                      value={form.cnic}
+                      onChange={(e) => set("cnic", formatCnic(e.target.value))}
+                    />
+                  </Field>
+                  <Field label="Gender">
+                    <select className={inputCls} value={form.gender} onChange={(e) => set("gender", e.target.value)}>
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </Field>
+                  <Field label="City">
+                    <input
+                      maxLength={80}
+                      className={inputCls}
+                      value={form.city}
+                      onChange={(e) => set("city", e.target.value)}
+                    />
+                  </Field>
+                  <Field label="Highest Qualification">
+                    <select
+                      className={inputCls}
+                      value={form.qualification}
+                      onChange={(e) => set("qualification", e.target.value)}
+                    >
+                      <option value="Primary / Middle">Primary / Middle</option>
+                      <option value="Matric / O-Level">Matric / O-Level</option>
+                      <option value="Intermediate / A-Level">Intermediate / A-Level</option>
+                      <option value="Bachelor / BS / ADP">Bachelor / BS / ADP</option>
+                      <option value="Master / MPhil">Master / MPhil</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </Field>
+                  <Field label="Preferred Class Timing">
+                    <select
+                      className={inputCls}
+                      value={form.preferredTiming}
+                      onChange={(e) => set("preferredTiming", e.target.value)}
+                    >
+                      <option value="Morning (8:30 AM - 1:30 PM)">Morning (8:30 AM - 1:30 PM)</option>
+                      <option value="Evening (2:30 PM - 7:30 PM)">Evening (2:30 PM - 7:30 PM)</option>
+                      <option value="Weekend Batch">Weekend Batch</option>
+                      <option value="Online Flexible (LMS)">Online Flexible (LMS)</option>
+                    </select>
+                  </Field>
+                  <Field label="Home Address (Optional)" className="sm:col-span-2">
+                    <input
+                      maxLength={255}
+                      className={inputCls}
+                      value={form.address}
+                      onChange={(e) => set("address", e.target.value)}
+                    />
+                  </Field>
+                  <Field label="Notes / Questions (Optional)" className="sm:col-span-2">
+                    <textarea
+                      rows={2}
+                      maxLength={2000}
+                      className={areaCls}
+                      value={form.applicantNotes}
+                      onChange={(e) => set("applicantNotes", e.target.value)}
+                    />
+                  </Field>
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2 pt-2">
+                  <button type="button" className={plainBtn} onClick={() => setStep(1)}>
+                    <ArrowLeft className="size-4" /> Back
+                  </button>
+                  <button
+                    type="button"
+                    className={primaryBtn}
+                    onClick={() => {
+                      if (canAdvanceStep2()) setStep(3);
+                    }}
+                  >
+                    Next: Account &amp; Payment <ArrowRight className="size-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 3 */}
+            {step === 3 && (
+              <div className="space-y-5">
+                {mustPay && (
+                  <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                    <Lock className="mt-0.5 size-5 shrink-0 text-amber-700" />
+                    <div>
+                      <p className="font-bold">Strict Payment Confirmation Rule</p>
+                      <p className="mt-0.5 text-xs leading-relaxed">
+                        Your LMS account becomes active right away so you can track your application. However,{" "}
+                        <strong>{chosenBatch?.title}</strong> and its lectures remain strictly locked until our office
+                        confirms your fee of <strong>{formatCurrencyPKR(chosenBatch?.feeAmount ?? 0)}</strong>.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {!isLoggedInStudent && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Email Address (LMS Sign-in) *" className="sm:col-span-2">
+                      <input
+                        required
+                        type="email"
+                        maxLength={160}
+                        autoComplete="username"
+                        className={inputCls}
+                        value={form.email}
+                        onChange={(e) => set("email", e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Password (min 8 characters) *">
+                      <input
+                        required
+                        type="password"
+                        minLength={8}
+                        maxLength={200}
+                        autoComplete="new-password"
+                        className={inputCls}
+                        value={form.password}
+                        onChange={(e) => set("password", e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Confirm Password *">
+                      <input
+                        required
+                        type="password"
+                        minLength={8}
+                        maxLength={200}
+                        autoComplete="new-password"
+                        className={inputCls}
+                        value={form.confirmPassword}
+                        onChange={(e) => set("confirmPassword", e.target.value)}
+                      />
+                    </Field>
+                  </div>
+                )}
+
+                {mustPay && (
+                  <div className="space-y-4 rounded-xl border border-border bg-slate-50/70 p-4">
+                    <label className="flex min-h-10 cursor-pointer items-center gap-3 text-sm font-semibold text-academy-navy">
+                      <input
+                        type="checkbox"
+                        className="size-5 shrink-0"
+                        checked={form.payNow}
+                        onChange={(e) => set("payNow", e.target.checked)}
+                      />
+                      Submit Fee Payment Proof Now (Optional — or pay later / at campus office)
+                    </label>
+
+                    {form.payNow && (
+                      <div className="space-y-3 border-t border-border pt-3">
+                        {paymentInfo.data?.paymentInstructions && (
+                          <p className="whitespace-pre-line break-words rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
+                            {paymentInfo.data.paymentInstructions}
+                          </p>
+                        )}
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <Field label="Payment Method *">
+                            <select
+                              className={inputCls}
+                              value={form.paymentMethod}
+                              onChange={(e) => set("paymentMethod", e.target.value)}
+                            >
+                              <option value="JazzCash">JazzCash</option>
+                              <option value="EasyPaisa">EasyPaisa</option>
+                              <option value="Bank Transfer">Bank Transfer</option>
+                            </select>
+                          </Field>
+                          <Field label="Transaction ID *">
+                            <input
+                              required={form.payNow}
+                              maxLength={120}
+                              className={inputCls}
+                              value={form.transactionId}
+                              onChange={(e) => set("transactionId", e.target.value)}
+                            />
+                          </Field>
+                        </div>
+                        <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-white px-4 py-2 text-sm font-semibold text-academy-navy">
+                          <Upload className="size-4 shrink-0 text-academy-blue" />
+                          <span className="min-w-0 break-all">
+                            {proof?.name ?? "Upload payment receipt or screenshot (max 4 MB)"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*,.pdf"
+                            className="sr-only"
+                            onChange={(e) => setProof(e.target.files?.[0] ?? null)}
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-white p-3 text-xs leading-relaxed text-slate-700">
                   <input
-                    type="radio"
-                    name="batch"
                     required
-                    className="mt-1 size-4 shrink-0"
-                    checked={chosen === b.id}
-                    onChange={() => setForm((f) => ({ ...f, batchId: b.id }))}
+                    type="checkbox"
+                    className="mt-0.5 size-4 shrink-0"
+                    checked={form.declared}
+                    onChange={(e) => set("declared", e.target.checked)}
                   />
-                  <span className="min-w-0 flex-1 space-y-0.5">
-                    <span className="block break-words text-sm font-bold text-academy-navy">{b.title}</span>
-                    <span className="block break-words text-xs text-muted-foreground">
-                      {b.className}, {b.stream}
-                    </span>
-                    {b.description && <span className="block break-words text-xs text-slate-600">{b.description}</span>}
-                    <span className="block text-xs text-slate-600">
-                      Starts {b.startsAt.endsWith("00:00:00") ? formatDatePK(b.startsAt) : formatDateTimePK(b.startsAt)}
-                      {b.endDate ? `, until ${formatDatePK(b.endDate)}` : ""}
-                    </span>
-                    <span className="block text-sm font-bold text-academy-navy">
-                      {b.feeAmount > 0 ? formatCurrencyPKR(b.feeAmount) : "Free"}
-                    </span>
+                  <span>
+                    I confirm that the provided information is accurate. I understand that my LMS account will activate
+                    immediately, and batch lectures/content will only unlock after fee payment confirmation by The
+                    Century Academy office.
                   </span>
                 </label>
-              ))}
-            </fieldset>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Student name">
-                <input required maxLength={120} autoComplete="name" className={inputCls} value={form.name} onChange={(e) => set("name", e.target.value)} />
-              </Field>
-              <Field label="Phone or WhatsApp">
-                <input required type="tel" maxLength={40} autoComplete="tel" className={inputCls} value={form.phone} onChange={(e) => set("phone", e.target.value)} />
-              </Field>
-              <Field label="E-mail (you sign in with it)">
-                <input required type="email" maxLength={160} autoComplete="username" className={inputCls} value={form.email} onChange={(e) => set("email", e.target.value)} />
-              </Field>
-              <Field label="Choose a password (at least 8 characters)">
-                <input required type="password" minLength={8} maxLength={200} autoComplete="new-password" className={inputCls} value={form.password} onChange={(e) => set("password", e.target.value)} />
-              </Field>
-            </div>
-            <div className="hidden" aria-hidden="true">
-              <input name="website" tabIndex={-1} autoComplete="off" value={form.website} onChange={(e) => set("website", e.target.value)} />
-            </div>
-            <button type="submit" disabled={busy || !ready} className={`${primaryBtn} w-full`}>
-              {busy ? "Sending…" : "Apply and open my account"}
-            </button>
+
+                <div className="hidden" aria-hidden="true">
+                  <input
+                    name="website"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={form.website}
+                    onChange={(e) => set("website", e.target.value)}
+                  />
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2 pt-2">
+                  <button type="button" className={plainBtn} onClick={() => setStep(2)}>
+                    <ArrowLeft className="size-4" /> Back
+                  </button>
+                  <button type="submit" disabled={busy || !ready} className={primaryBtn}>
+                    {busy ? "Submitting…" : isLoggedInStudent ? "Submit Batch Enrollment" : "Submit Application & Open Account"}
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
         )}
-        <p className="text-center text-sm">
-          Already have an account?{" "}
-          <Link to="/login" className="inline-flex min-h-11 items-center font-semibold text-academy-royal underline">
-            Sign in
-          </Link>
-        </p>
+
+        {!isLoggedInStudent && (
+          <p className="text-center text-sm">
+            Already have an account?{" "}
+            <Link to="/login" className="inline-flex min-h-11 items-center font-semibold text-academy-royal underline">
+              Sign in
+            </Link>
+          </p>
+        )}
       </div>
     </div>
   );

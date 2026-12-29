@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Plus } from "lucide-react";
+import { Pencil, Plus, RefreshCw } from "lucide-react";
 import { AccountDialog, ROLES } from "@/components/AccountDialog";
 import { SessionDates } from "@/components/SessionDates";
 import { Field, ListState, Modal, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
-import { getClassesFn, getSubjectsFn, saveClassFn, saveSubjectFn } from "@/lib/lms-fns";
+import { getClassesFn, getSubjectsFn, saveClassFn, saveSubjectFn, syncAcademyCoursesFn } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
 import { formatDatePK, sessionEnd, todayPK } from "@/lib/utils";
 import { COURSE_TYPES, type ClassGroup, type SubjectItem, type UserRole } from "@/lib/types";
@@ -217,13 +217,35 @@ function SubjectDialog({ subject, onClose }: { subject: SubjectItem | null; onCl
 }
 
 function Classes() {
+  const queryClient = useQueryClient();
   const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
   const [editing, setEditing] = useState<ClassGroup | "new" | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  async function handleSync() {
+    setSyncing(true);
+    await save(
+      async () => {
+        const res = await syncAcademyCoursesFn();
+        await queryClient.invalidateQueries({ queryKey: ["classes"] });
+        await queryClient.invalidateQueries({ queryKey: ["subjects"] });
+        return res;
+      },
+      "All 12 website courses are synced with the LMS.",
+      "Could not sync website courses.",
+    );
+    setSyncing(false);
+  }
+
   return (
     <div className="lms-card">
-      <div className="border-b border-border p-4">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border p-4">
         <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
           <Plus className="size-4" /> New course
+        </button>
+        <button type="button" disabled={syncing} className={plainBtn} onClick={() => void handleSync()}>
+          <RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} />
+          {syncing ? "Syncing…" : "Sync Website Courses"}
         </button>
       </div>
       {!classes.data?.length ? (
