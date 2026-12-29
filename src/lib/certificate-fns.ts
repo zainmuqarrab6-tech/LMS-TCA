@@ -3,7 +3,7 @@ import * as input from "./input";
 import type { CertificateCandidateRow } from "./types";
 import { ownStudentIds } from "./server/access";
 import { requireRole } from "./server/auth";
-import { buildCompletionCandidates, nextCertificateNo } from "./server/certificates";
+import { buildCompletionCandidates, defaultInstructorForCourse, nextCertificateNo } from "./server/certificates";
 import { dbExec, dbQuery } from "./server/db";
 
 /** Admin view: all payment-confirmed students, their completion criteria, and issued/revoked certificates. */
@@ -27,6 +27,7 @@ export const issueCertificateFn = createServerFn({ method: "POST" })
       batchId: number;
       studentName: string;
       courseName: string;
+      instructorName?: string | null;
       startDate: string;
       endDate: string;
       durationLabel: string;
@@ -50,10 +51,19 @@ export const issueCertificateFn = createServerFn({ method: "POST" })
     const issueDate = input.date(data.issueDate, "Issue date");
     const remarks = input.optionalText(data.remarks, "Remarks", 255);
 
-    const [enr] = await dbQuery<{ id: number; class_id: number }>(
-      `SELECT be.id, b.class_id
+    const [enr] = await dbQuery<{
+      id: number;
+      class_id: number;
+      course_stream: string;
+      assigned_teacher_name: string | null;
+    }>(
+      `SELECT be.id, b.class_id, c.stream AS course_stream,
+              (SELECT u2.name FROM subjects s2 JOIN users u2 ON u2.id = s2.teacher_id
+               WHERE s2.class_id = c.id AND s2.teacher_id IS NOT NULL
+               ORDER BY s2.id ASC LIMIT 1) AS assigned_teacher_name
        FROM batch_enrollments be
        JOIN batches b ON b.id = be.batch_id
+       JOIN classes c ON c.id = b.class_id
        WHERE be.batch_id = ? AND be.student_id = ? AND be.status = 'approved' AND be.payment_confirmed = 1
        LIMIT 1`,
       [batchId, studentId],
@@ -61,6 +71,9 @@ export const issueCertificateFn = createServerFn({ method: "POST" })
     if (!enr) {
       throw new Error("Certificate can only be issued for a payment-confirmed enrolled student.");
     }
+    const instructorName =
+      input.optionalText(data.instructorName, "Instructor name", 120) ||
+      defaultInstructorForCourse(enr.course_stream, enr.assigned_teacher_name);
 
     const [dup] = await dbQuery<{ id: number }>(
       `SELECT id FROM certificates
@@ -76,15 +89,16 @@ export const issueCertificateFn = createServerFn({ method: "POST" })
       await dbExec(
         `INSERT INTO certificates (
            certificate_no, enrollment_id, student_id, class_id, batch_id,
-           student_name, course_name, start_date, end_date, duration_label,
+           student_name, course_name, instructor_name, start_date, end_date, duration_label,
            issue_date, issued_by, status, remarks
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)
          ON DUPLICATE KEY UPDATE
            certificate_no = VALUES(certificate_no),
            enrollment_id = VALUES(enrollment_id),
            class_id = VALUES(class_id),
            student_name = VALUES(student_name),
            course_name = VALUES(course_name),
+           instructor_name = VALUES(instructor_name),
            start_date = VALUES(start_date),
            end_date = VALUES(end_date),
            duration_label = VALUES(duration_label),
@@ -100,6 +114,7 @@ export const issueCertificateFn = createServerFn({ method: "POST" })
           batchId,
           studentName,
           courseName,
+          instructorName,
           startDate,
           endDate,
           durationLabel,

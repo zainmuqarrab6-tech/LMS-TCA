@@ -63,6 +63,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["batch_enrollments", "payment_confirmed", "TINYINT(1) NOT NULL DEFAULT 0"],
   ["announcements", "batch_id", "INT NULL"],
   ["doubt_threads", "lesson_id", "INT NULL"],
+  ["certificates", "instructor_name", "VARCHAR(120) NULL"],
 ];
 
 /** Ensures only the 10 skill courses (3 Months / 6 Months) exist in classes + subjects, and removes unused school classes. */

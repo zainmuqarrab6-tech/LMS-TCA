@@ -7,6 +7,7 @@ import { plainBtn, primaryBtn } from "@/components/ui";
 export interface CertificateViewProps {
   studentName: string;
   courseName: string;
+  instructorName?: string;
   startDate: string;
   endDate: string;
   durationLabel: string;
@@ -75,8 +76,27 @@ function slugifyFilePart(value: string): string {
   );
 }
 
-/** Stylish executive calligraphic signature for Zain Muqarrab */
-function ZainMuqarrabSignature() {
+/** Dynamic stylish left signature based on course instructor (Zain Muqarrab / Syed Faraz Hassan) */
+function InstructorSignature({ name }: { name: string }) {
+  const isFaraz = /faraz/i.test(name);
+  if (isFaraz) {
+    return (
+      <g transform="rotate(-2.5 330 812)">
+        <text
+          x="330"
+          y="818"
+          textAnchor="middle"
+          fill="#0F2357"
+          fontFamily='"Alex Brush", cursive'
+          fontSize={name.length > 16 ? 48 : 54}
+          fontWeight="400"
+        >
+          {name}
+        </text>
+        <path d="M 205 831 Q 330 824 455 826 Q 330 829 205 833 Z" fill="#0F2357" opacity="0.82" />
+      </g>
+    );
+  }
   return (
     <g transform="rotate(-3.5 330 812)">
       <text
@@ -85,10 +105,10 @@ function ZainMuqarrabSignature() {
         textAnchor="middle"
         fill="#0E2152"
         fontFamily='"Great Vibes", cursive'
-        fontSize="58"
+        fontSize={name.length > 16 ? 48 : 58}
         fontWeight="400"
       >
-        Zain Muqarrab
+        {name}
       </text>
       <path d="M 205 832 Q 330 822 458 828 Q 330 827 205 834 Z" fill="#0E2152" opacity="0.82" />
       <path d="M 248 836 Q 312 832 372 833 Q 312 835 248 838 Z" fill="#0E2152" opacity="0.45" />
@@ -96,8 +116,8 @@ function ZainMuqarrabSignature() {
   );
 }
 
-/** Stylish executive calligraphic signature for Principal Faraz Hassan */
-function FarazHassanSignature() {
+/** Stylish executive calligraphic signature for Principal Syed Faraz Hassan */
+function PrincipalSignature() {
   return (
     <g transform="rotate(-2.5 1070 812)">
       <text
@@ -106,12 +126,12 @@ function FarazHassanSignature() {
         textAnchor="middle"
         fill="#0F2357"
         fontFamily='"Alex Brush", cursive'
-        fontSize="55"
+        fontSize="48"
         fontWeight="400"
       >
-        Faraz Hassan
+        Syed Faraz Hassan
       </text>
-      <path d="M 955 831 Q 1068 824 1185 826 Q 1068 829 955 833 Z" fill="#0F2357" opacity="0.82" />
+      <path d="M 945 831 Q 1068 824 1195 826 Q 1068 829 945 833 Z" fill="#0F2357" opacity="0.82" />
     </g>
   );
 }
@@ -119,6 +139,7 @@ function FarazHassanSignature() {
 export function CertificateView({
   studentName,
   courseName,
+  instructorName,
   startDate,
   endDate,
   durationLabel,
@@ -132,6 +153,7 @@ export function CertificateView({
 
   const safeName = studentName.trim() || "Student Name";
   const safeCourse = courseName.trim() || "Computer Basics";
+  const safeInstructor = instructorName?.trim() || "Zain Muqarrab";
   const safeCertNo = certificateNo.trim() || "TCA-CERT-2027-0001";
   const safeDuration = durationLabel.trim() || "12 weeks";
   const formattedStart = startDate ? formatDatePK(startDate) : "—";
@@ -444,8 +466,8 @@ ${serialized}
             </tspan>
           </text>
 
-          {/* Left Signature: Zain Muqarrab */}
-          <ZainMuqarrabSignature />
+          {/* Left Signature: Dynamic Course Instructor */}
+          <InstructorSignature name={safeInstructor} />
           <line x1="160" y1="844" x2="500" y2="844" stroke="#162244" strokeWidth="2" />
           <text
             x="330"
@@ -456,7 +478,7 @@ ${serialized}
             fontSize="17"
             fontWeight="700"
           >
-            Zain Muqarrab
+            {safeInstructor}
           </text>
           <text
             x="330"
@@ -467,11 +489,11 @@ ${serialized}
             fontSize="14"
             fontWeight="500"
           >
-            Director / Instructor
+            Instructor
           </text>
 
-          {/* Right Signature: Faraz Hassan */}
-          <FarazHassanSignature />
+          {/* Right Signature: Principal Syed Faraz Hassan */}
+          <PrincipalSignature />
           <line x1="900" y1="844" x2="1240" y2="844" stroke="#162244" strokeWidth="2" />
           <text
             x="1070"
@@ -482,7 +504,7 @@ ${serialized}
             fontSize="17"
             fontWeight="700"
           >
-            Faraz Hassan
+            Syed Faraz Hassan
           </text>
           <text
             x="1070"

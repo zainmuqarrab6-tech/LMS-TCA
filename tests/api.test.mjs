@@ -821,6 +821,27 @@ test("course completion certificates: criteria calculated, student gated until a
   assert.ok(r1 && r2);
   assert.equal(r1.criteria.completedLessons, 1);
   assert.equal(r1.criteria.criteriaMet, true);
+  assert.equal(r1.suggestedInstructorName, "Zain Muqarrab");
+
+  // Fine Arts course defaults instructor signature to Syed Faraz Hassan
+  const artClassId = (await as("admin", "saveClassFn", {
+    name: "Calligraphy Cert",
+    stream: "Fine Arts",
+    startDate: "2027-01-15",
+    endDate: "2027-04-14",
+    withSubject: true,
+    teacherId: ids.t2,
+  })).id;
+  const artBatch = (await as("admin", "saveBatchFn", {
+    title: "Art Cert Batch 1",
+    classId: artClassId,
+    feeAmount: 0,
+    startDate: "2026-01-01",
+    endDate: "2026-03-31",
+  })).id;
+  await as("certart", "applyFn", { batchId: artBatch, name: "Hina Art", email: "certart@test.pk", phone: "03001119903", password: PASS });
+  const artRow = (await as("admin", "getCertificatesAdminFn")).rows.find((r) => r.studentEmail === "certart@test.pk");
+  assert.equal(artRow.suggestedInstructorName, "Syed Faraz Hassan");
 
   await refuse("t1", "issueCertificateFn", {
     enrollmentId: r1.enrollmentId,

@@ -376,6 +376,7 @@ CREATE TABLE IF NOT EXISTS certificates (
   batch_id INT NOT NULL,
   student_name VARCHAR(120) NOT NULL,
   course_name VARCHAR(160) NOT NULL,
+  instructor_name VARCHAR(120) NULL,
   start_date DATE NOT NULL,
   end_date DATE NOT NULL,
   duration_label VARCHAR(80) NOT NULL DEFAULT '12 weeks',

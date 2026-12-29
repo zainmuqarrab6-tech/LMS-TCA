@@ -163,6 +163,7 @@ function StudentCertificatesView() {
                     <CertificateView
                       studentName={issued.studentName}
                       courseName={issued.courseName}
+                      instructorName={issued.instructorName}
                       startDate={issued.startDate}
                       endDate={issued.endDate}
                       durationLabel={issued.durationLabel}

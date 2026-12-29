@@ -274,6 +274,7 @@ export function AdminCertificatesPanel() {
             <CertificateView
               studentName={previewing.certificate.studentName}
               courseName={previewing.certificate.courseName}
+              instructorName={previewing.certificate.instructorName}
               startDate={previewing.certificate.startDate}
               endDate={previewing.certificate.endDate}
               durationLabel={previewing.certificate.durationLabel}
@@ -302,6 +303,7 @@ function IssueCertificateModal({
   const [form, setForm] = useState({
     studentName: existing?.studentName ?? row.studentName,
     courseName: existing?.courseName ?? row.courseName,
+    instructorName: existing?.instructorName ?? row.suggestedInstructorName,
     startDate: existing?.startDate ?? row.startDate,
     endDate: existing?.endDate ?? row.endDate,
     durationLabel: existing?.durationLabel ?? row.suggestedDuration,
@@ -326,6 +328,7 @@ function IssueCertificateModal({
             batchId: row.batchId,
             studentName: form.studentName,
             courseName: form.courseName,
+            instructorName: form.instructorName,
             startDate: form.startDate,
             endDate: form.endDate,
             durationLabel: form.durationLabel,
@@ -367,6 +370,20 @@ function IssueCertificateModal({
               value={form.courseName}
               onChange={(e) => set("courseName", e.target.value)}
             />
+          </Field>
+          <Field label="Instructor Name (Left Signature)" className="sm:col-span-2">
+            <input
+              required
+              maxLength={120}
+              placeholder="Zain Muqarrab or Syed Faraz Hassan"
+              className={inputCls}
+              value={form.instructorName}
+              onChange={(e) => set("instructorName", e.target.value)}
+            />
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Auto-selected: Computer/IT courses → <strong>Zain Muqarrab</strong>, Art courses →{" "}
+              <strong>Syed Faraz Hassan</strong>. Right signature is always Principal <strong>Syed Faraz Hassan</strong>.
+            </p>
           </Field>
           <Field label="Certificate Number">
             <input
@@ -431,6 +448,7 @@ function IssueCertificateModal({
           <CertificateView
             studentName={form.studentName}
             courseName={form.courseName}
+            instructorName={form.instructorName}
             startDate={form.startDate}
             endDate={form.endDate}
             durationLabel={form.durationLabel}

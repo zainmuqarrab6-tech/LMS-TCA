@@ -2,6 +2,15 @@ import type { CertificateCandidateRow, CertificateRecord, CompletionCriteria } f
 import { todayPK } from "../utils";
 import { dbQuery, marks } from "./db";
 
+export function defaultInstructorForCourse(
+  stream: string,
+  assignedTeacherName?: string | null,
+): string {
+  if (/art/i.test(stream)) return "Syed Faraz Hassan";
+  if (/computer|\bit\b/i.test(stream)) return "Zain Muqarrab";
+  return assignedTeacherName?.trim() || "Zain Muqarrab";
+}
+
 export function computeDurationLabel(startDate: string, endDate: string | null): string {
   if (!startDate || !endDate) return "12 weeks";
   const s = new Date(`${startDate}T00:00:00Z`);
@@ -36,6 +45,8 @@ interface CandidateQueryRow {
   roll_no: string | null;
   class_id: number;
   course_name: string;
+  course_stream: string;
+  assigned_teacher_name: string | null;
   batch_id: number;
   batch_title: string;
   batch_start_date: string;
@@ -45,6 +56,7 @@ interface CandidateQueryRow {
   cert_enrollment_id: number | null;
   cert_student_name: string | null;
   cert_course_name: string | null;
+  cert_instructor_name: string | null;
   cert_start_date: string | null;
   cert_end_date: string | null;
   cert_duration_label: string | null;
@@ -68,11 +80,15 @@ export async function buildCompletionCandidates(filter: {
     dbQuery<CandidateQueryRow>(
       `SELECT be.id AS enrollment_id, be.application_no,
               be.student_id, u.name AS student_name, u.email AS student_email, u.roll_no,
-              b.class_id, c.name AS course_name,
+              b.class_id, c.name AS course_name, c.stream AS course_stream,
+              (SELECT u2.name FROM subjects s2 JOIN users u2 ON u2.id = s2.teacher_id
+               WHERE s2.class_id = c.id AND s2.teacher_id IS NOT NULL
+               ORDER BY s2.id ASC LIMIT 1) AS assigned_teacher_name,
               b.id AS batch_id, b.title AS batch_title,
               b.start_date AS batch_start_date, b.end_date AS batch_end_date,
               cert.id AS cert_id, cert.certificate_no AS cert_no, cert.enrollment_id AS cert_enrollment_id,
               cert.student_name AS cert_student_name, cert.course_name AS cert_course_name,
+              cert.instructor_name AS cert_instructor_name,
               cert.start_date AS cert_start_date, cert.end_date AS cert_end_date,
               cert.duration_label AS cert_duration_label, cert.issue_date AS cert_issue_date,
               cert.status AS cert_status, cert.remarks AS cert_remarks,
@@ -241,6 +257,8 @@ export async function buildCompletionCandidates(filter: {
       criteriaMet,
     };
 
+    const suggestedInstructorName = defaultInstructorForCourse(r.course_stream, r.assigned_teacher_name);
+
     let certificate: CertificateRecord | null = null;
     if (r.cert_id && r.cert_no && r.cert_status) {
       if (filter.includeUnissuedCerts || r.cert_status === "issued") {
@@ -253,6 +271,7 @@ export async function buildCompletionCandidates(filter: {
           batchId: r.batch_id,
           studentName: r.cert_student_name ?? r.student_name,
           courseName: r.cert_course_name ?? r.course_name,
+          instructorName: r.cert_instructor_name || suggestedInstructorName,
           startDate: r.cert_start_date ?? r.batch_start_date,
           endDate: r.cert_end_date ?? endDate,
           durationLabel: r.cert_duration_label ?? computeDurationLabel(r.batch_start_date, endDate),
@@ -280,6 +299,8 @@ export async function buildCompletionCandidates(filter: {
       rollNo: r.roll_no,
       classId: r.class_id,
       courseName: r.course_name,
+      courseStream: r.course_stream,
+      suggestedInstructorName,
       batchId: r.batch_id,
       batchTitle: r.batch_title,
       startDate: r.batch_start_date,

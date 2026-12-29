@@ -444,6 +444,7 @@ export interface CertificateRecord {
   batchId: number;
   studentName: string;
   courseName: string;
+  instructorName: string;
   startDate: string;
   endDate: string;
   durationLabel: string;
@@ -463,6 +464,8 @@ export interface CertificateCandidateRow {
   rollNo: string | null;
   classId: number;
   courseName: string;
+  courseStream: string;
+  suggestedInstructorName: string;
   batchId: number;
   batchTitle: string;
   startDate: string;
