@@ -27,12 +27,18 @@ import { cn, formatDateTimePK, refreshAt } from "@/lib/utils";
 import type { CourseWeek, LessonAssignmentSummary, LessonItem, SubjectItem } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/courses")({
+  validateSearch: (search: Record<string, unknown>): { subject?: number } =>
+    Number(search["subject"]) > 0 ? { subject: Number(search["subject"]) } : {},
   component: CoursesPage,
 });
 
 function CoursesPage() {
   const { user } = Route.useRouteContext();
-  const [subjectId, setSubjectId] = useState<number | null>(null);
+  const { subject: initialSubject } = Route.useSearch();
+  const [subjectId, setSubjectId] = useState<number | null>(initialSubject ?? null);
+  useEffect(() => {
+    if (initialSubject) setSubjectId(initialSubject);
+  }, [initialSubject]);
   const subjects = useQuery({
     queryKey: ["subjects"], queryFn: () => getSubjectsFn(),
     // Locked subjects open by themselves at the start of the batch

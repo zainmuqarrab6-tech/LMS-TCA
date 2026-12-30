@@ -14,12 +14,12 @@ import {
   requestBatchEnrollmentFn,
   reviewBatchEnrollmentFn,
   saveBatchFn,
-  setBatchActiveFn,
+  setBatchStatusFn,
 } from "@/lib/batch-fns";
 import { getClassesFn } from "@/lib/lms-fns";
-import { formatCurrencyPKR, formatDatePK, formatDateTimePK, formatFeePKR, readFile, saveFile, sessionEnd, todayPK } from "@/lib/utils";
+import { addDaysPK, formatCurrencyPKR, formatDatePK, formatDateTimePK, formatFeePKR, readFile, saveFile, sessionEnd, todayPK } from "@/lib/utils";
 import { NOT_PAID } from "@/lib/types";
-import type { BatchEnrollmentAdminRow, BatchItem } from "@/lib/types";
+import type { BatchEnrollmentAdminRow, BatchItem, CourseLaunchStatus } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/batches")({
   // ?pay=5 opens the payment form of batch 5: straight after applying
@@ -116,12 +116,18 @@ function BatchesPage() {
                       {isAdmin && (
                         <span
                           className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                            b.isActive
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-amber-100 text-amber-800"
+                            !b.isActive
+                              ? "bg-amber-100 text-amber-800"
+                              : b.hasStarted
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-blue-100 text-academy-royal"
                           }`}
                         >
-                          {b.isActive ? "Open for Enrollment" : "Coming Soon (Closed)"}
+                          {!b.isActive
+                            ? "Coming Soon (Closed)"
+                            : b.hasStarted
+                              ? "Open Now (Live)"
+                              : "Enrollment Open"}
                         </span>
                       )}
                     </div>
@@ -161,20 +167,52 @@ function BatchesPage() {
                     >
                       <Pencil className="size-4" /> Edit
                     </button>
-                    <button
-                      type="button"
-                      className={plainBtn}
-                      onClick={async () => {
-                        await save(
-                          () => setBatchActiveFn({ data: { batchId: b.id, isActive: !b.isActive } }),
-                          b.isActive ? "Batch closed for new students." : "Batch is open again.",
-                          "The batch could not be changed.",
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          ["open_now", "Open Now"],
+                          ["enrollment_open", "Enroll Open"],
+                          ["coming_soon", "Soon"],
+                        ] as const
+                      ).map(([st, lbl]) => {
+                        const active =
+                          st === "coming_soon"
+                            ? !b.isActive
+                            : st === "open_now"
+                              ? b.isActive && b.hasStarted
+                              : b.isActive && !b.hasStarted;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            disabled={active}
+                            onClick={async () => {
+                              await save(
+                                () => setBatchStatusFn({ data: { batchId: b.id, status: st } }),
+                                st === "open_now"
+                                  ? "Batch is now OPEN NOW (Live immediately)!"
+                                  : st === "enrollment_open"
+                                    ? "Batch set to Enrollment Open (scheduled start)."
+                                    : "Batch marked Coming Soon (closed).",
+                                "The batch status could not be changed.",
+                              );
+                              await queryClient.invalidateQueries();
+                            }}
+                            className={`min-h-8 cursor-pointer rounded-lg border px-1.5 text-[11px] font-bold transition disabled:cursor-default ${
+                              active
+                                ? st === "open_now"
+                                  ? "border-emerald-600 bg-emerald-600 text-white"
+                                  : st === "enrollment_open"
+                                    ? "border-academy-royal bg-academy-royal text-white"
+                                    : "border-amber-500 bg-amber-500 text-white"
+                                : "border-border bg-white text-slate-600 hover:bg-slate-50"
+                            }`}
+                          >
+                            {lbl}
+                          </button>
                         );
-                        await queryClient.invalidateQueries({ queryKey: ["batches"] });
-                      }}
-                    >
-                      {b.isActive ? "Mark Coming Soon (Close)" : "Open for Enrollment"}
-                    </button>
+                      })}
+                    </div>
                   </div>
                 )}
                 {(isStudent || user.role === "parent") && mine && (
@@ -364,7 +402,7 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
 
 type RequestFilter = "all" | "pending_verification" | "not_paid" | "confirmed" | "rejected";
 
-function Requests() {
+export function Requests() {
   const requests = useQuery({
     queryKey: ["batch-enrollments-admin"],
     queryFn: () => getBatchEnrollmentsAdminFn(),
@@ -639,18 +677,26 @@ function ReviewDialog({
 
 function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const initialStart = batch?.startDate ?? todayPK();
+  const today = todayPK();
+  const initialStart = batch?.startDate ?? today;
+  const initialLaunchStatus: CourseLaunchStatus = batch
+    ? !batch.isActive
+      ? "coming_soon"
+      : batch.hasStarted
+        ? "open_now"
+        : "enrollment_open"
+    : "enrollment_open";
   const [form, setForm] = useState({
     title: batch?.title ?? "",
     classId: batch ? String(batch.classId) : "",
     feeAmount: batch ? String(batch.feeAmount) : "",
     feePeriod: (batch?.feePeriod ?? "monthly") as "monthly" | "total",
+    launchStatus: initialLaunchStatus,
     startDate: initialStart,
     startTime: batch?.startTime ?? "16:00",
     endDate: batch?.endDate ?? sessionEnd(initialStart, 3),
     description: batch?.description ?? "",
     paymentInstructions: batch?.paymentInstructions ?? "",
-    isActive: batch ? batch.isActive : true,
   });
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -662,21 +708,33 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
       onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
+        const startDate = form.launchStatus === "open_now" ? today : form.startDate;
+        const startTime = form.launchStatus === "open_now" ? "00:00" : form.startTime;
+        const endDate =
+          form.launchStatus === "open_now" && (!form.endDate || form.endDate <= today)
+            ? sessionEnd(today, 3)
+            : form.endDate;
         const ok = await save(
           () =>
             saveBatchFn({
               data: {
-                ...form,
+                title: form.title,
+                feeAmount: Number(form.feeAmount),
+                feePeriod: form.feePeriod,
+                startDate,
+                startTime,
+                endDate,
+                description: form.description,
+                paymentInstructions: form.paymentInstructions,
                 id: batch?.id,
                 classId: Number(form.classId),
-                feeAmount: Number(form.feeAmount),
-                isActive: form.isActive,
+                isActive: form.launchStatus !== "coming_soon",
               },
             }),
           batch ? "Batch saved." : "Batch published.",
           "The batch could not be saved.",
         );
-        await queryClient.invalidateQueries({ queryKey: ["batches"] });
+        await queryClient.invalidateQueries();
         setBusy(false);
         if (ok) onClose();
       }}
@@ -743,15 +801,41 @@ function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () =>
           onChange={(e) => set("paymentInstructions", e.target.value)}
         />
       </Field>
-      <label className="flex min-h-10 cursor-pointer items-center gap-2.5 text-sm font-semibold text-academy-navy sm:col-span-2">
-        <input
-          type="checkbox"
-          className="size-4 shrink-0"
-          checked={form.isActive}
-          onChange={(e) => set("isActive", e.target.checked)}
-        />
-        Open for Enrollment (uncheck to keep as Coming Soon)
-      </label>
+      <Field label="Batch status">
+        <select
+          className={inputCls}
+          value={form.launchStatus}
+          onChange={(e) => {
+            const next = e.target.value as CourseLaunchStatus;
+            setForm((f) => {
+              if (next === "open_now") {
+                return {
+                  ...f,
+                  launchStatus: next,
+                  startDate: today,
+                  startTime: "00:00",
+                  endDate: f.endDate && f.endDate > today ? f.endDate : sessionEnd(today, 3),
+                };
+              }
+              if (next === "enrollment_open" && f.startDate <= today) {
+                const upcoming = addDaysPK(today, 7);
+                return {
+                  ...f,
+                  launchStatus: next,
+                  startDate: upcoming,
+                  startTime: "16:00",
+                  endDate: sessionEnd(upcoming, 3),
+                };
+              }
+              return { ...f, launchStatus: next };
+            });
+          }}
+        >
+          <option value="open_now">Open Now (Live Immediately)</option>
+          <option value="enrollment_open">Enrollment Open (Scheduled Start)</option>
+          <option value="coming_soon">Coming Soon (Closed)</option>
+        </select>
+      </Field>
       <p className="text-xs text-muted-foreground sm:col-span-2">
         Week 1 opens at the start date and time, then one more week every 7 days. If there is a fee, the batch and all
         its course content stay strictly locked until you confirm the payment.

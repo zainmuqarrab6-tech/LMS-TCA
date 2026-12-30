@@ -5,11 +5,13 @@ import type {
   AcademicStream,
   BatchEnrollmentAdminRow,
   BatchItem,
+  CourseLaunchStatus,
   FeePeriod,
   OfficialFeeReceipt,
   PaymentSettings,
   TeacherStudentRow,
 } from "./types";
+import { addDaysPK, sessionEnd, todayPK } from "./utils";
 import { dbExec, dbQuery, marks, transaction } from "./server/db";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { ownStudentIds } from "./server/access";
@@ -305,6 +307,171 @@ export const setBatchActiveFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+const LAUNCH_STATUSES: readonly CourseLaunchStatus[] = ["open_now", "enrollment_open", "coming_soon"];
+
+/** 3-state batch control: Open Now (live immediately), Enrollment Open (scheduled start), or Coming Soon (closed). */
+export const setBatchStatusFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      batchId: number;
+      status: CourseLaunchStatus;
+      startDate?: string | null;
+      startTime?: string | null;
+    }) => data,
+  )
+  .handler(async ({ data }) => {
+    await requireRole(["admin"]);
+    const batchId = input.id(data.batchId, "the batch");
+    const status = input.oneOf(data.status, "the batch status", LAUNCH_STATUSES);
+    const [batch] = await dbQuery<{
+      id: number;
+      class_id: number;
+      start_date: string;
+      end_date: string | null;
+    }>("SELECT id, class_id, start_date, end_date FROM batches WHERE id = ?", [batchId]);
+    if (!batch) throw new Error("This batch was not found.");
+
+    const today = todayPK();
+    if (status === "coming_soon") {
+      await dbExec("UPDATE batches SET is_active = 0 WHERE id = ?", [batchId]);
+      return { ok: true, status, startDate: batch.start_date, endDate: batch.end_date };
+    }
+
+    if (status === "open_now") {
+      const nextEnd = !batch.end_date || batch.end_date <= today ? sessionEnd(today, 3) : batch.end_date;
+      await transaction(async (tx) => {
+        await dbExec(
+          "UPDATE batches SET is_active = 1, start_date = ?, start_time = '00:00:00', end_date = ? WHERE id = ?",
+          [today, nextEnd, batchId],
+          tx,
+        );
+        await dbExec(
+          "UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?",
+          [today, nextEnd, batch.class_id],
+          tx,
+        );
+      });
+      return { ok: true, status, startDate: today, endDate: nextEnd };
+    }
+
+    // status === "enrollment_open"
+    const targetStart = data.startDate
+      ? input.date(data.startDate, "Start date")
+      : batch.start_date > today
+        ? batch.start_date
+        : addDaysPK(today, 7);
+    const targetTime = data.startTime ? input.time(data.startTime, "Start time") : "16:00:00";
+    const targetEnd =
+      !batch.end_date || batch.end_date <= targetStart ? sessionEnd(targetStart, 3) : batch.end_date;
+    await transaction(async (tx) => {
+      await dbExec(
+        "UPDATE batches SET is_active = 1, start_date = ?, start_time = ?, end_date = ? WHERE id = ?",
+        [targetStart, targetTime, targetEnd, batchId],
+        tx,
+      );
+      await dbExec(
+        "UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?",
+        [targetStart, targetEnd, batch.class_id],
+        tx,
+      );
+    });
+    return { ok: true, status, startDate: targetStart, endDate: targetEnd };
+  });
+
+/** Direct 3-state course control from Admin Courses tab; auto-creates Batch 1 when opening a course with no batch. */
+export const setCourseStatusFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      classId: number;
+      status: CourseLaunchStatus;
+      startDate?: string | null;
+      feeAmount?: number;
+      feePeriod?: FeePeriod;
+    }) => data,
+  )
+  .handler(async ({ data }) => {
+    await requireRole(["admin"]);
+    const classId = input.id(data.classId, "the course");
+    const status = input.oneOf(data.status, "the course status", LAUNCH_STATUSES);
+    const [course] = await dbQuery<{ id: number; name: string }>("SELECT id, name FROM classes WHERE id = ?", [classId]);
+    if (!course) throw new Error("This course was not found.");
+
+    if (status === "coming_soon") {
+      await dbExec("UPDATE batches SET is_active = 0 WHERE class_id = ?", [classId]);
+      return { ok: true, status };
+    }
+
+    const [latest] = await dbQuery<{
+      id: number;
+      start_date: string;
+      end_date: string | null;
+    }>("SELECT id, start_date, end_date FROM batches WHERE class_id = ? ORDER BY is_active DESC, id DESC LIMIT 1", [
+      classId,
+    ]);
+
+    const today = todayPK();
+    if (!latest) {
+      const startDate =
+        status === "open_now"
+          ? today
+          : data.startDate
+            ? input.date(data.startDate, "Start date")
+            : addDaysPK(today, 7);
+      const startTime = status === "open_now" ? "00:00:00" : "16:00:00";
+      const endDate = sessionEnd(startDate, 3);
+      const feeAmount = data.feeAmount !== undefined ? input.number(data.feeAmount, "Fee", 0, 10_000_000) : 1500;
+      const feePeriod: FeePeriod = data.feePeriod === "total" ? "total" : "monthly";
+      await transaction(async (tx) => {
+        await dbExec(
+          `INSERT INTO batches (title, class_id, fee_amount, fee_period, start_date, start_time, end_date, description, payment_instructions, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)`,
+          [
+            `Batch 1 — ${course.name}`,
+            classId,
+            feeAmount,
+            feePeriod,
+            startDate,
+            startTime,
+            endDate,
+            `${course.name} — Batch 1`,
+          ],
+          tx,
+        );
+        await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [startDate, endDate, classId], tx);
+      });
+      return { ok: true, status, startDate, endDate };
+    }
+
+    if (status === "open_now") {
+      const nextEnd = !latest.end_date || latest.end_date <= today ? sessionEnd(today, 3) : latest.end_date;
+      await transaction(async (tx) => {
+        await dbExec(
+          "UPDATE batches SET is_active = 1, start_date = ?, start_time = '00:00:00', end_date = ? WHERE id = ?",
+          [today, nextEnd, latest.id],
+          tx,
+        );
+        await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [today, nextEnd, classId], tx);
+      });
+      return { ok: true, status, startDate: today, endDate: nextEnd };
+    }
+
+    const targetStart = data.startDate
+      ? input.date(data.startDate, "Start date")
+      : latest.start_date > today
+        ? latest.start_date
+        : addDaysPK(today, 7);
+    const targetEnd = !latest.end_date || latest.end_date <= targetStart ? sessionEnd(targetStart, 3) : latest.end_date;
+    await transaction(async (tx) => {
+      await dbExec(
+        "UPDATE batches SET is_active = 1, start_date = ?, start_time = '16:00:00', end_date = ? WHERE id = ?",
+        [targetStart, targetEnd, latest.id],
+        tx,
+      );
+      await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [targetStart, targetEnd, classId], tx);
+    });
+    return { ok: true, status, startDate: targetStart, endDate: targetEnd };
+  });
+
 export const requestBatchEnrollmentFn = createServerFn({ method: "POST" })
   .validator(
     (data: {
@@ -589,6 +756,8 @@ export interface PublicBatch {
   feeAmount: number;
   feePeriod: FeePeriod;
   startsAt: string;
+  hasStarted: boolean;
+  status: "open_now" | "enrollment_open";
   endDate: string | null;
   description: string | null;
 }
@@ -604,26 +773,34 @@ export const getOpenBatchesFn = createServerFn({ method: "GET" }).handler(async 
     fee_amount: string;
     fee_period: string;
     starts_at: string;
+    has_started: number;
     end_date: string | null;
     description: string | null;
   }>(
     `SELECT b.id, b.title, b.class_id, c.name AS class_name, c.stream, b.fee_amount, b.fee_period,
-            TIMESTAMP(b.start_date, b.start_time) AS starts_at, b.end_date, b.description
+            TIMESTAMP(b.start_date, b.start_time) AS starts_at,
+            TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started,
+            b.end_date, b.description
      FROM batches b JOIN classes c ON c.id = b.class_id
      WHERE ${OPEN_FOR_NEW} ORDER BY starts_at ASC, b.id ASC`,
   );
-  return rows.map((r) => ({
-    id: r.id,
-    title: r.title,
-    classId: r.class_id,
-    className: r.class_name,
-    stream: r.stream,
-    feeAmount: Number(r.fee_amount),
-    feePeriod: r.fee_period === "monthly" ? "monthly" : "total",
-    startsAt: r.starts_at,
-    endDate: r.end_date,
-    description: r.description,
-  }));
+  return rows.map((r) => {
+    const hasStarted = Boolean(Number(r.has_started));
+    return {
+      id: r.id,
+      title: r.title,
+      classId: r.class_id,
+      className: r.class_name,
+      stream: r.stream,
+      feeAmount: Number(r.fee_amount),
+      feePeriod: r.fee_period === "monthly" ? "monthly" : "total",
+      startsAt: r.starts_at,
+      hasStarted,
+      status: hasStarted ? "open_now" : "enrollment_open",
+      endDate: r.end_date,
+      description: r.description,
+    };
+  });
 });
 
 /** Courses that do not currently have an open batch (shown as Coming Soon on /apply). */

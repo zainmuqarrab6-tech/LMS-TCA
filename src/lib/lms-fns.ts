@@ -54,17 +54,33 @@ export const getClassesFn = createServerFn({ method: "GET" }).handler(async (): 
     session_year: string;
     start_date: string | null;
     end_date: string | null;
+    subject_id: number | null;
     teacher_id: number | null;
     teacher_name: string | null;
+    open_now_batch_count: number;
     open_batch_count: number;
     total_batch_count: number;
+    next_start_date: string | null;
+    fee_amount: string | null;
+    fee_period: string | null;
     student_count: number;
+    week_count: number;
+    lesson_count: number;
+    linked_video_count: number;
+    resource_count: number;
+    assignment_count: number;
+    quiz_count: number;
   }>(
     `SELECT c.id, c.name, c.stream, c.session_year, c.start_date, c.end_date,
+            (SELECT s.id FROM subjects s WHERE s.class_id = c.id ORDER BY s.id ASC LIMIT 1) AS subject_id,
             (SELECT s.teacher_id FROM subjects s WHERE s.class_id = c.id AND s.teacher_id IS NOT NULL ORDER BY s.id ASC LIMIT 1) AS teacher_id,
             (SELECT t.name FROM subjects s JOIN users t ON t.id = s.teacher_id WHERE s.class_id = c.id AND s.teacher_id IS NOT NULL ORDER BY s.id ASC LIMIT 1) AS teacher_name,
+            (SELECT COUNT(*) FROM batches b WHERE b.class_id = c.id AND b.is_active = 1 AND TIMESTAMP(b.start_date, b.start_time) <= NOW() AND (b.end_date IS NULL OR b.end_date >= CURDATE())) AS open_now_batch_count,
             (SELECT COUNT(*) FROM batches b WHERE b.class_id = c.id AND b.is_active = 1 AND (b.end_date IS NULL OR b.end_date >= CURDATE())) AS open_batch_count,
             (SELECT COUNT(*) FROM batches b WHERE b.class_id = c.id) AS total_batch_count,
+            (SELECT b.start_date FROM batches b WHERE b.class_id = c.id ORDER BY b.is_active DESC, b.start_date DESC, b.id DESC LIMIT 1) AS next_start_date,
+            (SELECT b.fee_amount FROM batches b WHERE b.class_id = c.id ORDER BY b.is_active DESC, b.id DESC LIMIT 1) AS fee_amount,
+            (SELECT b.fee_period FROM batches b WHERE b.class_id = c.id ORDER BY b.is_active DESC, b.id DESC LIMIT 1) AS fee_period,
             (SELECT COUNT(DISTINCT x.sid) FROM (
                SELECT u.id AS sid FROM users u WHERE u.class_id = c.id AND u.role = 'student' AND u.is_active = 1
                UNION
@@ -72,25 +88,48 @@ export const getClassesFn = createServerFn({ method: "GET" }).handler(async (): 
                JOIN batches b ON b.id = be.batch_id
                JOIN users u2 ON u2.id = be.student_id
                WHERE b.class_id = c.id AND be.status = 'approved' AND be.payment_confirmed = 1 AND u2.is_active = 1
-             ) x) AS student_count
+             ) x) AS student_count,
+            (SELECT COUNT(*) FROM course_weeks cw JOIN subjects s ON s.id = cw.subject_id WHERE s.class_id = c.id) AS week_count,
+            (SELECT COUNT(*) FROM lessons l JOIN subjects s ON s.id = l.subject_id WHERE s.class_id = c.id) AS lesson_count,
+            (SELECT COUNT(*) FROM lessons l JOIN subjects s ON s.id = l.subject_id WHERE s.class_id = c.id AND l.video_url IS NOT NULL AND TRIM(l.video_url) != '') AS linked_video_count,
+            (SELECT COUNT(*) FROM course_resources cr JOIN subjects s ON s.id = cr.subject_id WHERE s.class_id = c.id) AS resource_count,
+            (SELECT COUNT(*) FROM assignments a JOIN subjects s ON s.id = a.subject_id WHERE s.class_id = c.id) AS assignment_count,
+            (SELECT COUNT(*) FROM quizzes q JOIN subjects s ON s.id = q.subject_id WHERE s.class_id = c.id) AS quiz_count
      FROM classes c
      ${taught ? `WHERE c.id IN (${marks(taught)})` : ""}
      ORDER BY c.stream ASC, c.name ASC`,
     taught ?? [],
   );
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    stream: r.stream,
-    sessionYear: r.session_year,
-    startDate: r.start_date,
-    endDate: r.end_date,
-    teacherId: r.teacher_id,
-    teacherName: r.teacher_name,
-    openBatchCount: Number(r.open_batch_count),
-    totalBatchCount: Number(r.total_batch_count),
-    studentCount: Number(r.student_count),
-  }));
+  return rows.map((r) => {
+    const openNowCount = Number(r.open_now_batch_count);
+    const openBatchCount = Number(r.open_batch_count);
+    const courseStatus =
+      openNowCount > 0 ? "open_now" : openBatchCount > 0 ? "enrollment_open" : "coming_soon";
+    return {
+      id: r.id,
+      name: r.name,
+      stream: r.stream,
+      sessionYear: r.session_year,
+      startDate: r.start_date,
+      endDate: r.end_date,
+      subjectId: r.subject_id,
+      teacherId: r.teacher_id,
+      teacherName: r.teacher_name,
+      courseStatus,
+      nextStartDate: r.next_start_date,
+      feeAmount: r.fee_amount !== null ? Number(r.fee_amount) : null,
+      feePeriod: r.fee_period === "monthly" ? "monthly" : "total",
+      openBatchCount,
+      totalBatchCount: Number(r.total_batch_count),
+      studentCount: Number(r.student_count),
+      weekCount: Number(r.week_count),
+      lessonCount: Number(r.lesson_count),
+      linkedVideoCount: Number(r.linked_video_count),
+      resourceCount: Number(r.resource_count),
+      assignmentCount: Number(r.assignment_count),
+      quizCount: Number(r.quiz_count),
+    };
+  });
 });
 
 const monthName = (day: string) =>

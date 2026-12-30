@@ -1,11 +1,27 @@
 import { useEffect, useState } from "react";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { Link, createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { GraduationCap, Pencil, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import {
+  BookOpen,
+  ClipboardList,
+  FolderOpen,
+  GraduationCap,
+  Megaphone,
+  MessageSquare,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Timer,
+  Trash2,
+  Users as UsersIcon,
+  Video,
+} from "lucide-react";
 import { AccountDialog, ROLES } from "@/components/AccountDialog";
 import { AdminCertificatesPanel } from "@/components/AdminCertificatesPanel";
 import { PaymentAccountsCard } from "@/components/PaymentAccountsCard";
 import { SessionDates } from "@/components/SessionDates";
+import { Requests as EnrollmentsRequests } from "@/routes/_app/batches";
 import {
   Field,
   ListState,
@@ -20,11 +36,13 @@ import {
 } from "@/components/ui";
 import {
   deleteBatchFn,
+  getBatchEnrollmentsAdminFn,
   getBatchesFn,
   getPaymentSettingsFn,
   saveBatchFn,
   savePaymentSettingsFn,
-  setBatchActiveFn,
+  setBatchStatusFn,
+  setCourseStatusFn,
 } from "@/lib/batch-fns";
 import {
   deleteClassFn,
@@ -35,18 +53,58 @@ import {
   syncAcademyCoursesFn,
 } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
-import { formatDatePK, formatDateTimePK, formatFeePKR, sessionEnd, todayPK } from "@/lib/utils";
+import { getDashboardSummaryFn } from "@/lib/auth-fns";
+import { addDaysPK, cn, formatDatePK, formatDateTimePK, formatFeePKR, sessionEnd, todayPK } from "@/lib/utils";
 import {
   COURSE_TYPES,
   type BatchItem,
   type ClassGroup,
+  type CourseLaunchStatus,
   type PaymentSettings,
   type SubjectItem,
   type UserRole,
 } from "@/lib/types";
 
-type AdminTab = "courses" | "batches" | "payments" | "certificates" | "users" | "subjects";
-const ADMIN_TABS: AdminTab[] = ["courses", "batches", "payments", "certificates", "users", "subjects"];
+type AdminTab =
+  | "courses"
+  | "batches"
+  | "enrollments"
+  | "payments"
+  | "content"
+  | "certificates"
+  | "users"
+  | "subjects";
+const ADMIN_TABS: AdminTab[] = [
+  "courses",
+  "batches",
+  "enrollments",
+  "payments",
+  "content",
+  "certificates",
+  "users",
+  "subjects",
+];
+
+const STATUS_META: Record<CourseLaunchStatus, { label: string; short: string; badgeCls: string; activeCls: string }> = {
+  open_now: {
+    label: "Open Now (Live)",
+    short: "Open Now",
+    badgeCls: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+    activeCls: "border-emerald-600 bg-emerald-600 text-white",
+  },
+  enrollment_open: {
+    label: "Enrollment Open",
+    short: "Enrollment Open",
+    badgeCls: "bg-blue-100 text-academy-royal border border-blue-200",
+    activeCls: "border-academy-royal bg-academy-royal text-white",
+  },
+  coming_soon: {
+    label: "Coming Soon",
+    short: "Coming Soon",
+    badgeCls: "bg-amber-100 text-amber-800 border border-amber-200",
+    activeCls: "border-amber-500 bg-amber-500 text-white",
+  },
+};
 
 export const Route = createFileRoute("/_app/admin")({
   validateSearch: (search: Record<string, unknown>): { tab?: AdminTab } => {
@@ -63,6 +121,20 @@ function AdminPage() {
   const { tab: searchTab } = Route.useSearch();
   const navigate = Route.useNavigate();
   const tab: AdminTab = searchTab ?? "courses";
+  const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
+  const enrollments = useQuery({
+    queryKey: ["batch-enrollments-admin"],
+    queryFn: () => getBatchEnrollmentsAdminFn(),
+  });
+  const summary = useQuery({ queryKey: ["dashboard-summary"], queryFn: () => getDashboardSummaryFn() });
+
+  const allClasses = classes.data ?? [];
+  const openNowCount = allClasses.filter((c) => c.courseStatus === "open_now").length;
+  const enrollOpenCount = allClasses.filter((c) => c.courseStatus === "enrollment_open").length;
+  const comingSoonCount = allClasses.filter((c) => (c.courseStatus ?? "coming_soon") === "coming_soon").length;
+  const pendingPayments = (enrollments.data ?? []).filter((r) => r.status === "pending").length;
+  const totalStudents = allClasses.reduce((s, c) => s + (c.studentCount ?? 0), 0);
+  const issuedCertificates = summary.data?.adminStats?.issuedCertificates ?? 0;
 
   function setTab(next: AdminTab) {
     void navigate({ search: { tab: next }, replace: true });
@@ -72,14 +144,69 @@ function AdminPage() {
     <div className="space-y-6">
       <PageTitle
         title="Admin Control Center"
-        note="Manage courses, assign teachers, control batch start dates & fees, and configure JazzCash / EasyPaisa / Bank accounts."
+        note="Manage the entire LMS from one place: Open Now / Enrollment Open / Coming Soon controls, batches, fee approvals, payment accounts, content, certificates & accounts."
       />
+
+      {/* Live Overview Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <button
+          type="button"
+          onClick={() => setTab("courses")}
+          className="cursor-pointer rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-left transition hover:bg-emerald-50"
+        >
+          <p className="text-[11px] font-bold text-emerald-800">Open Now (Live)</p>
+          <p className="mt-1 font-display text-2xl font-bold text-emerald-900">{openNowCount}</p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("courses")}
+          className="cursor-pointer rounded-2xl border border-blue-200 bg-blue-50/80 p-3.5 text-left transition hover:bg-blue-50"
+        >
+          <p className="text-[11px] font-bold text-academy-royal">Enrollment Open</p>
+          <p className="mt-1 font-display text-2xl font-bold text-academy-navy">{enrollOpenCount}</p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("courses")}
+          className="cursor-pointer rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5 text-left transition hover:bg-amber-50"
+        >
+          <p className="text-[11px] font-bold text-amber-800">Coming Soon</p>
+          <p className="mt-1 font-display text-2xl font-bold text-amber-900">{comingSoonCount}</p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("enrollments")}
+          className="cursor-pointer rounded-2xl border border-rose-200 bg-rose-50/80 p-3.5 text-left transition hover:bg-rose-50"
+        >
+          <p className="text-[11px] font-bold text-rose-800">Pending Payments</p>
+          <p className="mt-1 font-display text-2xl font-bold text-rose-900">{pendingPayments}</p>
+        </button>
+        <Link
+          to="/students"
+          className="rounded-2xl border border-slate-200 bg-white p-3.5 text-left transition hover:bg-slate-50"
+        >
+          <p className="text-[11px] font-bold text-slate-600">Confirmed Students</p>
+          <p className="mt-1 font-display text-2xl font-bold text-academy-navy">{totalStudents}</p>
+        </Link>
+        <button
+          type="button"
+          onClick={() => setTab("certificates")}
+          className="cursor-pointer rounded-2xl border border-purple-200 bg-purple-50/80 p-3.5 text-left transition hover:bg-purple-50"
+        >
+          <p className="text-[11px] font-bold text-purple-800">Certificates</p>
+          <p className="mt-1 font-display text-2xl font-bold text-purple-900">{issuedCertificates}</p>
+        </button>
+      </div>
+
+      {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2">
         {(
           [
-            ["courses", "Courses & Teachers"],
+            ["courses", "Courses & Control"],
             ["batches", "Batches, Dates & Fees"],
+            ["enrollments", pendingPayments > 0 ? `Enrollments (${pendingPayments})` : "Enrollments & Receipts"],
             ["payments", "Payment Accounts"],
+            ["content", "Content Hub"],
             ["certificates", "Certificates"],
             ["users", "Accounts"],
             ["subjects", "Subjects"],
@@ -101,8 +228,12 @@ function AdminPage() {
         <Classes />
       ) : tab === "batches" ? (
         <BatchesAdmin />
+      ) : tab === "enrollments" ? (
+        <EnrollmentsRequests />
       ) : tab === "payments" ? (
         <PaymentSettingsTab />
+      ) : tab === "content" ? (
+        <ContentHubTab />
       ) : tab === "certificates" ? (
         <AdminCertificatesPanel />
       ) : tab === "users" ? (
@@ -114,27 +245,56 @@ function AdminPage() {
   );
 }
 
-// -------- Tab 1: Courses & Teacher Assignment --------
+// -------- Tab 1: Courses, 3-State Control & Teacher Assignment --------
 
 function Classes() {
   const queryClient = useQueryClient();
   const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
   const [editing, setEditing] = useState<ClassGroup | "new" | null>(null);
+  const [filter, setFilter] = useState<"all" | CourseLaunchStatus>("all");
   const [syncing, setSyncing] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  const all = classes.data ?? [];
+  const shown = all.filter((c) => {
+    if (filter === "all") return true;
+    return (c.courseStatus ?? "coming_soon") === filter;
+  });
 
   async function handleSync() {
     setSyncing(true);
     await save(
       async () => {
         const res = await syncAcademyCoursesFn();
-        await queryClient.invalidateQueries({ queryKey: ["classes"] });
-        await queryClient.invalidateQueries({ queryKey: ["subjects"] });
+        await queryClient.invalidateQueries();
         return res;
       },
-      "All 10 skill courses (3 & 6 months) are synced with the LMS.",
+      "All skill courses (3 & 6 months) are synced with the LMS.",
       "Could not sync website courses.",
     );
     setSyncing(false);
+  }
+
+  async function handleStatus(c: ClassGroup, nextStatus: CourseLaunchStatus) {
+    if ((c.courseStatus ?? "coming_soon") === nextStatus) return;
+    setBusyId(c.id);
+    const ok = await save(
+      () =>
+        setCourseStatusFn({
+          data: {
+            classId: c.id,
+            status: nextStatus,
+          },
+        }),
+      nextStatus === "open_now"
+        ? `"${c.name}" is now OPEN NOW (Live immediately)!`
+        : nextStatus === "enrollment_open"
+          ? `"${c.name}" is set to Enrollment Open (scheduled start).`
+          : `"${c.name}" marked Coming Soon (closed).`,
+      "Could not update course status.",
+    );
+    setBusyId(null);
+    if (ok) await queryClient.invalidateQueries();
   }
 
   async function handleDelete(c: ClassGroup) {
@@ -149,75 +309,161 @@ function Classes() {
 
   return (
     <div className="lms-card">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border p-4">
-        <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
-          <Plus className="size-4" /> New course
-        </button>
-        <button type="button" disabled={syncing} className={plainBtn} onClick={() => void handleSync()}>
-          <RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} />
-          {syncing ? "Syncing…" : "Sync Website Courses"}
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["all", `All (${all.length})`],
+              ["open_now", `Open Now (${all.filter((c) => c.courseStatus === "open_now").length})`],
+              ["enrollment_open", `Enrollment Open (${all.filter((c) => c.courseStatus === "enrollment_open").length})`],
+              ["coming_soon", `Coming Soon (${all.filter((c) => (c.courseStatus ?? "coming_soon") === "coming_soon").length})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              className={cn(
+                "min-h-9 cursor-pointer rounded-full px-3 text-xs font-semibold transition",
+                filter === id
+                  ? "bg-academy-navy text-white"
+                  : "border border-border bg-white text-slate-700 hover:bg-slate-50",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={primaryBtn} onClick={() => setEditing("new")}>
+            <Plus className="size-4" /> New course
+          </button>
+          <button type="button" disabled={syncing} className={plainBtn} onClick={() => void handleSync()}>
+            <RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} />
+            {syncing ? "Syncing…" : "Sync Website Courses"}
+          </button>
+        </div>
       </div>
-      {!classes.data?.length ? (
-        <ListState query={classes} empty="No courses yet." />
+
+      {!shown.length ? (
+        <ListState query={classes} empty="No courses match this filter." />
       ) : (
         <ul className="divide-y divide-border">
-          {classes.data.map((c) => {
+          {shown.map((c) => {
+            const st: CourseLaunchStatus = c.courseStatus ?? "coming_soon";
+            const meta = STATUS_META[st];
             const canDelete = (c.totalBatchCount ?? 0) === 0 && (c.studentCount ?? 0) === 0;
+            const totalLessons = c.lessonCount ?? 0;
+            const linkedVideos = c.linkedVideoCount ?? 0;
             return (
-              <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="break-words font-bold text-academy-navy">{c.name}</p>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
-                      {c.stream}
-                    </span>
-                    {(c.openBatchCount ?? 0) > 0 ? (
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                        {c.openBatchCount} Open Batch{(c.openBatchCount ?? 0) === 1 ? "" : "es"}
+              <li key={c.id} className="space-y-3 px-4 py-4 text-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="break-words text-base font-bold text-academy-navy">{c.name}</p>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                        {c.stream}
                       </span>
-                    ) : (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
-                        Coming Soon
+                      <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${meta.badgeCls}`}>
+                        {meta.label}
                       </span>
-                    )}
+                      {c.feeAmount !== null && c.feeAmount !== undefined && (
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-academy-navy">
+                          {formatFeePKR(c.feeAmount, c.feePeriod)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {c.startDate ? `${formatDatePK(c.startDate)} to ${formatDatePK(c.endDate)}` : c.sessionYear} •{" "}
+                      {c.totalBatchCount ?? 0} {(c.totalBatchCount ?? 0) === 1 ? "batch" : "batches"} •{" "}
+                      {c.studentCount ?? 0} {(c.studentCount ?? 0) === 1 ? "student" : "students"}
+                      {totalLessons > 0 && ` • ${c.weekCount ?? 0} wks • ${linkedVideos}/${totalLessons} videos linked`}
+                      {(c.resourceCount ?? 0) > 0 && ` • ${c.resourceCount} resources`}
+                      {(c.quizCount ?? 0) > 0 && ` • ${c.quizCount} quizzes`}
+                    </p>
+                    <div className="pt-0.5">
+                      {c.teacherName ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-academy-royal">
+                          <GraduationCap className="size-3.5" /> Teacher: {c.teacherName}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                          No teacher assigned — click Edit to assign
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    {c.startDate ? `${formatDatePK(c.startDate)} to ${formatDatePK(c.endDate)}` : c.sessionYear} •{" "}
-                    {c.totalBatchCount ?? 0} {(c.totalBatchCount ?? 0) === 1 ? "batch" : "batches"} •{" "}
-                    {c.studentCount ?? 0} {(c.studentCount ?? 0) === 1 ? "student" : "students"}
-                  </p>
-                  <div className="pt-0.5">
-                    {c.teacherName ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-academy-royal">
-                        <GraduationCap className="size-3.5" /> Teacher: {c.teacherName}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                        No teacher assigned — click Edit to assign
-                      </span>
+
+                  {/* Quick Links & Edit */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {c.subjectId && (
+                      <>
+                        <Link
+                          to="/courses"
+                          search={{ subject: c.subjectId }}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-semibold text-academy-navy hover:bg-slate-50"
+                        >
+                          <BookOpen className="size-3.5" /> Lectures
+                        </Link>
+                        <Link
+                          to="/resources"
+                          search={{ subject: c.subjectId }}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border bg-white px-2.5 text-xs font-semibold text-academy-navy hover:bg-slate-50"
+                        >
+                          <FolderOpen className="size-3.5" /> Resources
+                        </Link>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className={plainBtn}
+                      aria-label={`Edit ${c.name}`}
+                      onClick={() => setEditing(c)}
+                    >
+                      <Pencil className="size-4" /> Edit / Teacher
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        className={dangerBtn}
+                        aria-label={`Delete ${c.name}`}
+                        onClick={() => void handleDelete(c)}
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    className={plainBtn}
-                    aria-label={`Edit ${c.name}`}
-                    onClick={() => setEditing(c)}
-                  >
-                    <Pencil className="size-4" /> Edit / Teacher
-                  </button>
-                  {canDelete && (
-                    <button
-                      type="button"
-                      className={dangerBtn}
-                      aria-label={`Delete ${c.name}`}
-                      onClick={() => void handleDelete(c)}
-                    >
-                      <Trash2 className="size-4" />
-                    </button>
-                  )}
+
+                {/* Direct 1-Click 3-State Course Launch Control */}
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-slate-50/70 p-2.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Course Status:</span>
+                  {(["open_now", "enrollment_open", "coming_soon"] as const).map((opt) => {
+                    const active = st === opt;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={active || busyId === c.id}
+                        onClick={() => void handleStatus(c, opt)}
+                        className={cn(
+                          "min-h-8 cursor-pointer rounded-lg border px-3 text-xs font-bold transition disabled:cursor-default",
+                          active
+                            ? STATUS_META[opt].activeCls
+                            : "border-border bg-white text-slate-600 hover:bg-slate-100",
+                        )}
+                      >
+                        {STATUS_META[opt].short}
+                      </button>
+                    );
+                  })}
+                  <span className="text-[11px] text-muted-foreground">
+                    {st === "open_now"
+                      ? "Live now — website shows Open Now & students can start immediately after fee confirmation."
+                      : st === "enrollment_open"
+                        ? "Taking enrollments for upcoming start date."
+                        : "Hidden from open enrollment — shown as Coming Soon."}
+                  </span>
                 </div>
               </li>
             );
@@ -251,7 +497,7 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
   const [batchFee, setBatchFee] = useState("1500");
   const [batchFeePeriod, setBatchFeePeriod] = useState<"monthly" | "total">("monthly");
   const [batchStartTime, setBatchStartTime] = useState("16:00");
-  const [batchOpen, setBatchOpen] = useState(true);
+  const [batchLaunchStatus, setBatchLaunchStatus] = useState<CourseLaunchStatus>("enrollment_open");
 
   const users = useQuery({ queryKey: ["directory-users"], queryFn: () => getDirectoryUsersFn() });
   const [busy, setBusy] = useState(false);
@@ -265,14 +511,20 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          const today = todayPK();
+          const finalStart = batchLaunchStatus === "open_now" ? today : form.startDate;
+          const finalEnd =
+            batchLaunchStatus === "open_now" && (!form.endDate || form.endDate <= today)
+              ? sessionEnd(today, 3)
+              : form.endDate;
           const ok = await save(
             () =>
               saveClassFn({
                 data: {
                   ...form,
                   id: group?.id,
-                  startDate: form.startDate,
-                  endDate: form.endDate,
+                  startDate: createBatchNow ? finalStart : form.startDate,
+                  endDate: createBatchNow ? finalEnd : form.endDate,
                   withSubject: !group,
                   teacherId: Number(teacherId) || null,
                   createBatch:
@@ -281,8 +533,8 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
                           title: batchTitle || undefined,
                           feeAmount: Number(batchFee) || 0,
                           feePeriod: batchFeePeriod,
-                          startTime: batchStartTime,
-                          isActive: batchOpen,
+                          startTime: batchLaunchStatus === "open_now" ? "00:00" : batchStartTime,
+                          isActive: batchLaunchStatus !== "coming_soon",
                         }
                       : null,
                 },
@@ -383,14 +635,23 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
                     onChange={(e) => setBatchStartTime(e.target.value)}
                   />
                 </Field>
-                <Field label="Initial status">
+                <Field label="Initial status" className="sm:col-span-2">
                   <select
                     className={inputCls}
-                    value={batchOpen ? "open" : "closed"}
-                    onChange={(e) => setBatchOpen(e.target.value === "open")}
+                    value={batchLaunchStatus}
+                    onChange={(e) => {
+                      const next = e.target.value as CourseLaunchStatus;
+                      setBatchLaunchStatus(next);
+                      if (next === "open_now") {
+                        const today = todayPK();
+                        set({ startDate: today, endDate: sessionEnd(today, 3) });
+                        setBatchStartTime("00:00");
+                      }
+                    }}
                   >
-                    <option value="open">Open for Enrollment</option>
-                    <option value="closed">Coming Soon (Closed)</option>
+                    <option value="open_now">Open Now (Live Immediately)</option>
+                    <option value="enrollment_open">Enrollment Open (Scheduled Start)</option>
+                    <option value="coming_soon">Coming Soon (Closed)</option>
                   </select>
                 </Field>
               </div>
@@ -408,25 +669,37 @@ function ClassDialog({ group, types, onClose }: { group: ClassGroup | null; type
 
 // -------- Tab 2: Batches, Start Dates & Fees --------
 
+function batchLaunchState(b: BatchItem): CourseLaunchStatus {
+  if (!b.isActive) return "coming_soon";
+  return b.hasStarted ? "open_now" : "enrollment_open";
+}
+
 function BatchesAdmin() {
   const queryClient = useQueryClient();
   const batches = useQuery({ queryKey: ["batches"], queryFn: () => getBatchesFn() });
-  const [filter, setFilter] = useState<"all" | "open" | "closed">("all");
+  const [filter, setFilter] = useState<"all" | CourseLaunchStatus>("all");
   const [editing, setEditing] = useState<BatchItem | "new" | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
 
   const all = batches.data ?? [];
   const shown = all.filter((b) => {
-    if (filter === "open") return b.isActive;
-    if (filter === "closed") return !b.isActive;
-    return true;
+    if (filter === "all") return true;
+    return batchLaunchState(b) === filter;
   });
 
-  async function handleToggle(b: BatchItem) {
+  async function handleStatus(b: BatchItem, next: CourseLaunchStatus) {
+    if (batchLaunchState(b) === next) return;
+    setBusyId(b.id);
     const ok = await save(
-      () => setBatchActiveFn({ data: { batchId: b.id, isActive: !b.isActive } }),
-      b.isActive ? `"${b.title}" marked Coming Soon (closed).` : `"${b.title}" is now Open for Enrollment!`,
+      () => setBatchStatusFn({ data: { batchId: b.id, status: next } }),
+      next === "open_now"
+        ? `"${b.title}" is now OPEN NOW (Live immediately)!`
+        : next === "enrollment_open"
+          ? `"${b.title}" set to Enrollment Open (scheduled start).`
+          : `"${b.title}" marked Coming Soon (closed).`,
       "The batch status could not be updated.",
     );
+    setBusyId(null);
     if (ok) await queryClient.invalidateQueries();
   }
 
@@ -447,8 +720,9 @@ function BatchesAdmin() {
           {(
             [
               ["all", `All (${all.length})`],
-              ["open", `Open (${all.filter((b) => b.isActive).length})`],
-              ["closed", `Coming Soon (${all.filter((b) => !b.isActive).length})`],
+              ["open_now", `Open Now (${all.filter((b) => batchLaunchState(b) === "open_now").length})`],
+              ["enrollment_open", `Enrollment Open (${all.filter((b) => batchLaunchState(b) === "enrollment_open").length})`],
+              ["coming_soon", `Coming Soon (${all.filter((b) => batchLaunchState(b) === "coming_soon").length})`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -474,51 +748,69 @@ function BatchesAdmin() {
         <ListState query={batches} empty="No batches match this filter." />
       ) : (
         <ul className="divide-y divide-border">
-          {shown.map((b) => (
-            <li key={b.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-4">
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="break-words text-sm font-bold text-academy-navy">{b.title}</p>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                      b.isActive ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
-                    }`}
-                  >
-                    {b.isActive ? "Open for Enrollment" : "Coming Soon"}
-                  </span>
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-academy-navy">
-                    {formatFeePKR(b.feeAmount, b.feePeriod)}
-                  </span>
+          {shown.map((b) => {
+            const st = batchLaunchState(b);
+            const meta = STATUS_META[st];
+            return (
+              <li key={b.id} className="space-y-3 px-4 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="break-words text-sm font-bold text-academy-navy">{b.title}</p>
+                      <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${meta.badgeCls}`}>
+                        {meta.label}
+                      </span>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-academy-navy">
+                        {formatFeePKR(b.feeAmount, b.feePeriod)}
+                      </span>
+                    </div>
+                    <p className="text-xs font-medium text-academy-royal">
+                      {b.className} ({b.stream})
+                      {b.teacherName ? ` • Teacher: ${b.teacherName}` : " • No teacher assigned"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Starts {b.startTime === "00:00" ? formatDatePK(b.startDate) : formatDateTimePK(b.startsAt)}
+                      {b.endDate ? ` — Ends ${formatDatePK(b.endDate)}` : ""} • {b.enrolledCount ?? 0} confirmed students
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" className={plainBtn} onClick={() => setEditing(b)}>
+                      <Pencil className="size-4" /> Edit Fee / Dates
+                    </button>
+                    {(b.enrolledCount ?? 0) === 0 && (
+                      <button
+                        type="button"
+                        className={dangerBtn}
+                        aria-label={`Delete ${b.title}`}
+                        onClick={() => void handleDelete(b)}
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <p className="text-xs font-medium text-academy-royal">
-                  {b.className} ({b.stream})
-                  {b.teacherName ? ` • Teacher: ${b.teacherName}` : " • No teacher assigned"}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Starts {b.startTime === "00:00" ? formatDatePK(b.startDate) : formatDateTimePK(b.startsAt)}
-                  {b.endDate ? ` — Ends ${formatDatePK(b.endDate)}` : ""} • {b.enrolledCount ?? 0} confirmed students
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" className={plainBtn} onClick={() => setEditing(b)}>
-                  <Pencil className="size-4" /> Edit Fee / Dates
-                </button>
-                <button type="button" className={plainBtn} onClick={() => void handleToggle(b)}>
-                  {b.isActive ? "Mark Coming Soon" : "Open Enrollment"}
-                </button>
-                {(b.enrolledCount ?? 0) === 0 && (
-                  <button
-                    type="button"
-                    className={dangerBtn}
-                    aria-label={`Delete ${b.title}`}
-                    onClick={() => void handleDelete(b)}
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
-                )}
-              </div>
-            </li>
-          ))}
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-slate-50/70 p-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status:</span>
+                  {(["open_now", "enrollment_open", "coming_soon"] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      disabled={st === opt || busyId === b.id}
+                      onClick={() => void handleStatus(b, opt)}
+                      className={cn(
+                        "min-h-8 cursor-pointer rounded-lg border px-3 text-xs font-bold transition disabled:cursor-default",
+                        st === opt
+                          ? STATUS_META[opt].activeCls
+                          : "border-border bg-white text-slate-600 hover:bg-slate-100",
+                      )}
+                    >
+                      {STATUS_META[opt].short}
+                    </button>
+                  ))}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -535,18 +827,20 @@ function BatchesAdmin() {
 
 function BatchAdminDialog({ batch, onClose }: { batch: BatchItem | null; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const initialStart = batch?.startDate ?? todayPK();
+  const today = todayPK();
+  const initialStart = batch?.startDate ?? today;
+  const initialLaunchStatus: CourseLaunchStatus = batch ? batchLaunchState(batch) : "enrollment_open";
   const [form, setForm] = useState({
     title: batch?.title ?? "",
     classId: batch ? String(batch.classId) : "",
     feeAmount: batch ? String(batch.feeAmount) : "1500",
     feePeriod: (batch?.feePeriod ?? "monthly") as "monthly" | "total",
+    launchStatus: initialLaunchStatus,
     startDate: initialStart,
     startTime: batch?.startTime ?? "16:00",
     endDate: batch?.endDate ?? sessionEnd(initialStart, 3),
     description: batch?.description ?? "",
     paymentInstructions: batch?.paymentInstructions ?? "",
-    isActive: batch ? batch.isActive : true,
   });
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -560,15 +854,27 @@ function BatchAdminDialog({ batch, onClose }: { batch: BatchItem | null; onClose
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          const startDate = form.launchStatus === "open_now" ? today : form.startDate;
+          const startTime = form.launchStatus === "open_now" ? "00:00" : form.startTime;
+          const endDate =
+            form.launchStatus === "open_now" && (!form.endDate || form.endDate <= today)
+              ? sessionEnd(today, 3)
+              : form.endDate;
           const ok = await save(
             () =>
               saveBatchFn({
                 data: {
-                  ...form,
+                  title: form.title,
+                  feeAmount: Number(form.feeAmount),
+                  feePeriod: form.feePeriod,
+                  startDate,
+                  startTime,
+                  endDate,
+                  description: form.description,
+                  paymentInstructions: form.paymentInstructions,
                   id: batch?.id,
                   classId: Number(form.classId),
-                  feeAmount: Number(form.feeAmount),
-                  isActive: form.isActive,
+                  isActive: form.launchStatus !== "coming_soon",
                 },
               }),
             batch ? "Batch updated & synced with website." : "Batch created & synced with website.",
@@ -619,14 +925,39 @@ function BatchAdminDialog({ batch, onClose }: { batch: BatchItem | null; onClose
             <option value="total">Full Course</option>
           </select>
         </Field>
-        <Field label="Enrollment status">
+        <Field label="Batch status" className="sm:col-span-2">
           <select
             className={inputCls}
-            value={form.isActive ? "open" : "closed"}
-            onChange={(e) => set("isActive", e.target.value === "open")}
+            value={form.launchStatus}
+            onChange={(e) => {
+              const next = e.target.value as CourseLaunchStatus;
+              setForm((f) => {
+                if (next === "open_now") {
+                  return {
+                    ...f,
+                    launchStatus: next,
+                    startDate: today,
+                    startTime: "00:00",
+                    endDate: f.endDate && f.endDate > today ? f.endDate : sessionEnd(today, 3),
+                  };
+                }
+                if (next === "enrollment_open" && f.startDate <= today) {
+                  const upcoming = addDaysPK(today, 7);
+                  return {
+                    ...f,
+                    launchStatus: next,
+                    startDate: upcoming,
+                    startTime: "16:00",
+                    endDate: sessionEnd(upcoming, 3),
+                  };
+                }
+                return { ...f, launchStatus: next };
+              });
+            }}
           >
-            <option value="open">Open for Enrollment</option>
-            <option value="closed">Coming Soon (Closed)</option>
+            <option value="open_now">Open Now (Live Immediately)</option>
+            <option value="enrollment_open">Enrollment Open (Scheduled Start)</option>
+            <option value="coming_soon">Coming Soon (Closed)</option>
           </select>
         </Field>
         <SessionDates
@@ -656,6 +987,103 @@ function BatchAdminDialog({ batch, onClose }: { batch: BatchItem | null; onClose
         </button>
       </form>
     </Modal>
+  );
+}
+
+// -------- Tab 5: Full LMS Content Hub --------
+
+function ContentHubTab() {
+  const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
+  const rows = classes.data ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div className="lms-card space-y-4 p-4 sm:p-6">
+        <div>
+          <h2 className="font-display text-lg font-bold text-academy-navy">Quick LMS Management Tools</h2>
+          <p className="text-xs text-muted-foreground">Jump straight into any module to manage lectures, notes, quizzes, live classes &amp; students.</p>
+        </div>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {[
+            { to: "/courses" as const, label: "Lectures & Video Links", icon: BookOpen },
+            { to: "/resources" as const, label: "Notes, Slides & Files", icon: FolderOpen },
+            { to: "/assignments" as const, label: "Assignments", icon: ClipboardList },
+            { to: "/quizzes" as const, label: "Quizzes & MCQs", icon: Timer },
+            { to: "/live-classes" as const, label: "Live Classes", icon: Video },
+            { to: "/announcements" as const, label: "Announcements", icon: Megaphone },
+            { to: "/doubts" as const, label: "Student Questions", icon: MessageSquare },
+            { to: "/students" as const, label: "Enrolled Students", icon: UsersIcon },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className="flex items-center gap-2.5 rounded-xl border border-border bg-white p-3 text-xs font-bold text-academy-navy transition hover:border-academy-royal/40 hover:bg-blue-50/40"
+              >
+                <Icon className="size-4 shrink-0 text-academy-gold" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="lms-card">
+        <div className="border-b border-border p-4">
+          <h2 className="font-display text-lg font-bold text-academy-navy">Course Content Readiness</h2>
+          <p className="text-xs text-muted-foreground">Track weeks, video link progress, resources, assignments, and quizzes per course.</p>
+        </div>
+        {!rows.length ? (
+          <ListState query={classes} empty="No courses yet." />
+        ) : (
+          <ul className="divide-y divide-border">
+            {rows.map((c) => {
+              const total = c.lessonCount ?? 0;
+              const linked = c.linkedVideoCount ?? 0;
+              const pct = total > 0 ? Math.round((linked / total) * 100) : 0;
+              const st: CourseLaunchStatus = c.courseStatus ?? "coming_soon";
+              return (
+                <li key={c.id} className="space-y-2.5 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-bold text-academy-navy">{c.name}</p>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATUS_META[st].badgeCls}`}>
+                          {STATUS_META[st].short}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {c.weekCount ?? 0} weeks • {linked}/{total} videos linked ({pct}%) • {c.resourceCount ?? 0} resources •{" "}
+                        {c.assignmentCount ?? 0} assignments • {c.quizCount ?? 0} quizzes
+                      </p>
+                    </div>
+                    {c.subjectId && (
+                      <div className="flex flex-wrap gap-1.5">
+                        <Link to="/courses" search={{ subject: c.subjectId }} className={plainBtn}>
+                          <BookOpen className="size-3.5" /> Open Lectures
+                        </Link>
+                        <Link to="/resources" search={{ subject: c.subjectId }} className={plainBtn}>
+                          <FolderOpen className="size-3.5" /> Open Resources
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                  {total > 0 && (
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div
+                        className={cn("h-full rounded-full transition-all", pct === 100 ? "bg-emerald-500" : "bg-academy-gold")}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -370,9 +370,13 @@ function ApplyPage() {
                               <span className="break-words font-display text-base font-bold text-academy-navy">
                                 {b.title}
                               </span>
-                              {b.startsAt.startsWith("2027-01-15") && (
+                              {b.hasStarted ? (
                                 <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                                  Batch 1 Launching 15 Jan 2027
+                                  Open Now — Start Immediately
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-bold text-academy-royal">
+                                  Enrollment Open • Starts {formatDatePK(b.startsAt)}
                                 </span>
                               )}
                             </span>

@@ -21,6 +21,8 @@ export interface SessionUser {
   isActive: boolean;
 }
 
+export type CourseLaunchStatus = "open_now" | "enrollment_open" | "coming_soon";
+
 export interface ClassGroup {
   id: number;
   name: string;
@@ -29,11 +31,22 @@ export interface ClassGroup {
   /** Only for courses with exact dates. */
   startDate: string | null;
   endDate: string | null;
+  subjectId?: number | null;
   teacherId?: number | null;
   teacherName?: string | null;
+  courseStatus?: CourseLaunchStatus;
+  nextStartDate?: string | null;
+  feeAmount?: number | null;
+  feePeriod?: FeePeriod;
   openBatchCount?: number;
   totalBatchCount?: number;
   studentCount?: number;
+  weekCount?: number;
+  lessonCount?: number;
+  linkedVideoCount?: number;
+  resourceCount?: number;
+  assignmentCount?: number;
+  quizCount?: number;
 }
 
 export type FeePeriod = "monthly" | "total";

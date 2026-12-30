@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -20,6 +20,8 @@ import { cn, formatDateTimePK, refreshAt } from "@/lib/utils";
 import type { CourseResourceItem, ResourceCategory, SubjectItem } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/resources")({
+  validateSearch: (search: Record<string, unknown>): { subject?: number } =>
+    Number(search["subject"]) > 0 ? { subject: Number(search["subject"]) } : {},
   component: ResourcesPage,
 });
 
@@ -40,8 +42,12 @@ const FILTER_TABS: { key: "all" | ResourceCategory; label: string }[] = [
 
 function ResourcesPage() {
   const { user } = Route.useRouteContext();
+  const { subject: initialSubject } = Route.useSearch();
   const canManage = user.role === "admin" || user.role === "teacher";
-  const [subjectId, setSubjectId] = useState<number | null>(null);
+  const [subjectId, setSubjectId] = useState<number | null>(initialSubject ?? null);
+  useEffect(() => {
+    if (initialSubject) setSubjectId(initialSubject);
+  }, [initialSubject]);
   const subjects = useQuery({
     queryKey: ["subjects"],
     queryFn: () => getSubjectsFn(),

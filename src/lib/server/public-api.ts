@@ -70,6 +70,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           start_date: string;
           start_time: string;
           starts_at: string;
+          has_started: number;
           end_date: string | null;
           description: string | null;
           payment_instructions: string | null;
@@ -80,6 +81,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
                    ORDER BY s2.id ASC LIMIT 1) AS teacher_name,
                   b.fee_amount, b.fee_period,
                   b.start_date, b.start_time, TIMESTAMP(b.start_date, b.start_time) AS starts_at,
+                  TIMESTAMP(b.start_date, b.start_time) <= NOW() AS has_started,
                   b.end_date, b.description, b.payment_instructions
            FROM batches b JOIN classes c ON c.id = b.class_id
            WHERE ${OPEN_FOR_NEW}
@@ -111,22 +113,27 @@ export async function handlePublicApi(request: Request): Promise<Response> {
             certification: meta?.certification ?? null,
           };
         }),
-        batches: batchRows.map((b) => ({
-          id: b.id,
-          title: b.title,
-          classId: b.class_id,
-          className: b.class_name,
-          stream: b.stream,
-          teacherName: b.teacher_name,
-          feeAmount: Number(b.fee_amount),
-          feePeriod: b.fee_period === "monthly" ? "monthly" : "total",
-          startDate: b.start_date,
-          startTime: b.start_time.slice(0, 5),
-          startsAt: b.starts_at,
-          endDate: b.end_date,
-          description: b.description,
-          paymentInstructions: b.payment_instructions || defaultInstructions,
-        })),
+        batches: batchRows.map((b) => {
+          const hasStarted = Boolean(Number(b.has_started));
+          return {
+            id: b.id,
+            title: b.title,
+            classId: b.class_id,
+            className: b.class_name,
+            stream: b.stream,
+            teacherName: b.teacher_name,
+            feeAmount: Number(b.fee_amount),
+            feePeriod: b.fee_period === "monthly" ? "monthly" : "total",
+            startDate: b.start_date,
+            startTime: b.start_time.slice(0, 5),
+            startsAt: b.starts_at,
+            hasStarted,
+            status: hasStarted ? "open_now" : "enrollment_open",
+            endDate: b.end_date,
+            description: b.description,
+            paymentInstructions: b.payment_instructions || defaultInstructions,
+          };
+        }),
         comingSoonCourses: comingSoonRows.map((c) => ({
           id: c.id,
           name: c.name,
