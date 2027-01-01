@@ -194,7 +194,7 @@ export async function sendPasswordResetCodeEmail(
     await transporter.sendMail({
       from,
       to: toEmail,
-      subject: `Your LMS Password Reset Code: ${code}`,
+      subject: "Your Century Academy LMS password reset code",
       text: [
         `Assalam-o-Alaikum ${name},`,
         "",

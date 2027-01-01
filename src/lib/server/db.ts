@@ -410,6 +410,7 @@ async function importCourseMaterialsToDb(connection: mysql.PoolConnection): Prom
     "SELECT id, file_url FROM course_resources WHERE file_url LIKE '/course-materials/%' AND file_id IS NULL",
   );
   let imported = 0;
+  const missing: string[] = [];
   for (const r of rows) {
     const id = Number(r["id"]);
     const rel = String(r["file_url"]).replace(/^\/course-materials\//, "");
@@ -420,6 +421,7 @@ async function importCourseMaterialsToDb(connection: mysql.PoolConnection): Prom
     try {
       content = await fs.readFile(full);
     } catch {
+      missing.push(rel);
       continue;
     }
     const ext = path.extname(full).toLowerCase();
@@ -436,6 +438,9 @@ async function importCourseMaterialsToDb(connection: mysql.PoolConnection): Prom
     );
     await connection.execute("UPDATE course_resources SET file_id = ? WHERE id = ?", [res.insertId, id]);
     imported += 1;
+  }
+  if (missing.length > 0) {
+    throw new Error(`Course materials missing on disk: ${missing.length} file(s), first: ${missing[0]}`);
   }
   log("info", "db.importMaterials", "Imported course materials into MySQL stored_files", {
     totalCandidates: rows.length,

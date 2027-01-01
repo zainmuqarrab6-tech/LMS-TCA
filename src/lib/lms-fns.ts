@@ -805,17 +805,22 @@ export const saveLessonProgressFn = createServerFn({ method: "POST" })
       const dur = Math.max(0, Math.min(86_400, Math.round(Number(data.durationSeconds) || 0)));
       const rawPos = Math.max(0, Math.min(86_400, Math.round(Number(data.positionSeconds) || 0)));
       const pos = dur > 0 ? Math.min(rawPos, dur) : rawPos;
-      // Clamp real played time per flush so seeking/spoofing cannot jump straight to 100%
-      const delta = Math.max(0, Math.min(45, Math.round(Number(data.deltaSeconds) || 0)));
 
       const [existing] = await dbQuery<{
         watched_seconds: number;
         duration_seconds: number;
         completed_at: string | null;
+        since: number | null;
       }>(
-        "SELECT watched_seconds, duration_seconds, completed_at FROM lesson_progress WHERE lesson_id = ? AND student_id = ? LIMIT 1",
+        `SELECT watched_seconds, duration_seconds, completed_at,
+                TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS since
+         FROM lesson_progress WHERE lesson_id = ? AND student_id = ? LIMIT 1`,
         [lessonId, user.id],
       );
+
+      // Cap credited watch time by real elapsed wall-clock seconds (up to 2x speed + 2s margin)
+      const elapsed = existing?.since == null ? 45 : Math.max(0, Number(existing.since));
+      const delta = Math.max(0, Math.min(45, Math.round(Number(data.deltaSeconds) || 0), elapsed * 2 + 2));
 
       const nextDur = dur > 0 ? dur : Number(existing?.duration_seconds ?? 0);
       const rawWatched = Number(existing?.watched_seconds ?? 0) + delta;

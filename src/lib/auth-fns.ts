@@ -147,7 +147,8 @@ export const requestPasswordResetFn = createServerFn({ method: "POST" })
       "INSERT INTO password_resets (user_id, code_hash, expires_at, tries) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE), 0)",
       [user.id, codeHash],
     );
-    await sendPasswordResetCodeEmail(email, user.name, code);
+    // Send asynchronously so response timing does not reveal whether an email exists
+    void sendPasswordResetCodeEmail(email, user.name, code);
     return neutral;
   });
 
@@ -182,14 +183,14 @@ export const confirmPasswordResetFn = createServerFn({ method: "POST" })
       [user.id],
     );
     if (!reset || Number(reset.expired) === 1 || Number(reset.tries) >= 5) {
-      throw new Error("This reset code has expired. Please request a new one.");
+      throw new Error("Invalid or expired reset code.");
     }
 
     const expected = Buffer.from(reset.code_hash, "hex");
     const actual = Buffer.from(hashResetCode(user.id, code), "hex");
     if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
       await dbExec("UPDATE password_resets SET tries = tries + 1 WHERE id = ?", [reset.id]);
-      throw new Error("Invalid reset code. Please check the 6-digit code and try again.");
+      throw new Error("Invalid or expired reset code.");
     }
 
     const hash = hashPassword(next);

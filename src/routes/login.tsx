@@ -359,6 +359,12 @@ function LoginPage() {
                     Back to Sign In
                   </button>
                 </div>
+                <p className="text-center text-[11px] text-muted-foreground">
+                  No email? WhatsApp the office:{" "}
+                  <a href="https://wa.me/923138272600" target="_blank" rel="noreferrer" className="font-semibold text-emerald-700 underline">
+                    +92 313 8272600
+                  </a>
+                </p>
               </form>
             )}
 
