@@ -143,6 +143,7 @@ export function errorText(err: unknown, fallback: string): string {
   if (message === "FORBIDDEN") return "You are not allowed to do this.";
   if (message === "NOT_STARTED") return "This opens when your batch starts.";
   if (message === "PAYMENT_REQUIRED") return "This opens after your batch payment is approved.";
+  if (message === "FEE_DUE") return "This week opens after your monthly fee is paid. Open Fee Status to send your payment.";
   if (message === "DB_NOT_READY") return "The server is still starting up. Please try again in a few seconds.";
   const isTransport =
     err instanceof TypeError ||

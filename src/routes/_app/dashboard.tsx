@@ -21,7 +21,7 @@ import { ListState } from "@/components/ui";
 import { getDashboardSummaryFn } from "@/lib/auth-fns";
 import { LMS_KEEPS_SCHOOL_RECORDS } from "@/lib/features";
 import { NOT_PAID } from "@/lib/types";
-import { formatCurrencyPKR, formatDateTimePK } from "@/lib/utils";
+import { formatCurrencyPKR, formatDatePK, formatDateTimePK } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/dashboard")({
   component: DashboardPage,
@@ -83,6 +83,47 @@ function DashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* Monthly fee (months 2, 3, ...): from a week before it is due */}
+      {(user.role === "student" || user.role === "parent") && data?.feeNotice && (() => {
+        const fee = data.feeNotice;
+        const waiting = fee.proofStatus === "pending";
+        return (
+          <section
+            className={`lms-card border-l-4 p-4 sm:p-5 ${
+              fee.locked ? "border-l-rose-500" : waiting ? "border-l-emerald-500" : "border-l-amber-500"
+            }`}
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-1">
+                <p className="flex items-center gap-1.5 text-sm font-bold text-academy-navy">
+                  {fee.locked ? <Lock className="size-4 shrink-0 text-rose-600" /> : <Receipt className="size-4 shrink-0 text-amber-600" />}
+                  {waiting
+                    ? `${fee.voucherMonth} fee sent, the office is checking it`
+                    : `${fee.voucherMonth} fee: ${formatCurrencyPKR(fee.amountLeft)}, due ${formatDatePK(fee.dueDate)}`}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {fee.locked
+                    ? "New weeks are closed until this fee is paid. Send your payment to open them again."
+                    : waiting
+                      ? "Your weeks stay open while the office checks your payment."
+                      : fee.proofStatus === "rejected"
+                        ? "The office could not accept your last payment. Open Fee Status to see why and send it again."
+                        : "Pay by JazzCash, EasyPaisa or bank and send the transaction ID from Fee Status."}
+                </p>
+              </div>
+              {!waiting && (
+                <Link
+                  to="/fees"
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl bg-academy-navy px-5 text-sm font-bold text-white transition hover:bg-academy-navy-light"
+                >
+                  Pay fee
+                </Link>
+              )}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Continue Where You Left Off (Student) */}
       {user.role === "student" && data?.continueLearning && (() => {

@@ -302,8 +302,22 @@ CREATE TABLE IF NOT EXISTS fee_vouchers (
   status ENUM('paid', 'unpaid', 'partial') NOT NULL DEFAULT 'unpaid',
   paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
   paid_at DATETIME NULL,
+  -- Months 2, 3, ... of a monthly batch, made by the LMS (NULL: made by hand)
+  enrollment_id INT NULL,
+  period_no INT NULL,
+  -- Payment proof sent by the student or parent: none, pending, approved or rejected
+  proof_status VARCHAR(20) NOT NULL DEFAULT 'none',
+  proof_method VARCHAR(60) NULL,
+  proof_transaction_id VARCHAR(120) NULL,
+  proof_file_id INT NULL,
+  proof_file_name VARCHAR(255) NULL,
+  proof_note VARCHAR(255) NULL,
+  proof_submitted_at DATETIME NULL,
+  proof_reviewed_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_student_month (student_id, voucher_month),
+  UNIQUE KEY uq_fv_enrollment_period (enrollment_id, period_no),
+  INDEX idx_fv_proof (proof_status, proof_transaction_id),
   CONSTRAINT fk_fv_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

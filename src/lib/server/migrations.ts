@@ -75,7 +75,7 @@ async function deduplicateColumn(
 }
 
 /**
- * Applies idempotent numbered schema migrations (001–004) in order.
+ * Applies idempotent numbered schema migrations (001–009) in order.
  * Safe on both fresh databases and existing production databases (MySQL 8 & MariaDB 11).
  */
 export async function applySchemaMigrations(conn: mysql.PoolConnection): Promise<void> {
@@ -229,5 +229,41 @@ export async function applySchemaMigrations(conn: mysql.PoolConnection): Promise
       await conn.query("ALTER TABLE course_resources ADD COLUMN file_id INT NULL");
     }
     await markApplied(conn, "008_resource_files_in_db");
+  }
+
+  // 009: Monthly fee vouchers made by the LMS for months 2, 3, ... and payment proof sent by the student
+  if (!(await isApplied(conn, "009_monthly_fee_vouchers"))) {
+    const fvCols: [string, string][] = [
+      ["enrollment_id", "INT NULL"],
+      ["period_no", "INT NULL"],
+      ["proof_status", "VARCHAR(20) NOT NULL DEFAULT 'none'"],
+      ["proof_method", "VARCHAR(60) NULL"],
+      ["proof_transaction_id", "VARCHAR(120) NULL"],
+      ["proof_file_id", "INT NULL"],
+      ["proof_file_name", "VARCHAR(255) NULL"],
+      ["proof_note", "VARCHAR(255) NULL"],
+      ["proof_submitted_at", "DATETIME NULL"],
+      ["proof_reviewed_at", "DATETIME NULL"],
+    ];
+    for (const [col, def] of fvCols) {
+      if (!(await hasColumn(conn, "fee_vouchers", col))) {
+        await conn.query(`ALTER TABLE fee_vouchers ADD COLUMN ${col} ${def}`);
+      }
+    }
+    if (!(await hasIndex(conn, "fee_vouchers", "uq_fv_enrollment_period"))) {
+      await conn.query("ALTER TABLE fee_vouchers ADD UNIQUE KEY uq_fv_enrollment_period (enrollment_id, period_no)");
+    }
+    if (!(await hasIndex(conn, "fee_vouchers", "idx_fv_proof"))) {
+      await conn.query("ALTER TABLE fee_vouchers ADD INDEX idx_fv_proof (proof_status, proof_transaction_id)");
+    }
+    await conn.query(
+      "UPDATE fee_vouchers SET enrollment_id = NULL WHERE enrollment_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM batch_enrollments be WHERE be.id = fee_vouchers.enrollment_id)",
+    );
+    if (!(await hasForeignKey(conn, "fee_vouchers", "fk_fv_enrollment"))) {
+      await conn.query(
+        "ALTER TABLE fee_vouchers ADD CONSTRAINT fk_fv_enrollment FOREIGN KEY (enrollment_id) REFERENCES batch_enrollments(id) ON DELETE SET NULL",
+      );
+    }
+    await markApplied(conn, "009_monthly_fee_vouchers");
   }
 }

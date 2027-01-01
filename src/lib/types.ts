@@ -174,6 +174,8 @@ export interface CourseWeek {
   open: boolean;
   opensAt: string | null;
   endsAt: string | null;
+  /** Closed because a monthly fee is more than a week late (students and parents only). */
+  feeLocked?: boolean;
   lessons: {
     id: number;
     title: string;
@@ -342,6 +344,8 @@ export interface ExamMarkRow {
   remarks: string | null;
 }
 
+export type FeeProofStatus = "none" | "pending" | "approved" | "rejected";
+
 export interface FeeVoucherRow {
   id: number;
   studentId: number;
@@ -354,6 +358,18 @@ export interface FeeVoucherRow {
   status: "paid" | "unpaid" | "partial";
   paidAmount: number;
   paidAt: string | null;
+  /** Month 2, 3, ... of this batch; null for a voucher made by hand. */
+  periodNo: number | null;
+  batchTitle: string | null;
+  proofStatus: FeeProofStatus;
+  proofMethod: string | null;
+  proofTransactionId: string | null;
+  hasProofFile: boolean;
+  /** The office's reason when a proof was not accepted. */
+  proofNote: string | null;
+  proofSubmittedAt: string | null;
+  /** Weeks of this course are closed until this voucher is paid or its proof is sent. */
+  locksWeeks: boolean;
 }
 
 /** The first two open on a page of the LMS, the others in their own app. */

@@ -23,12 +23,16 @@ import {
   studentsOfClass,
   subjectScope,
   taughtClassIds,
+  weekClosedError,
   weekTimes,
   type ClassStudent,
 } from "./server/access";
 import { announcementScope } from "./server/announcements";
 import { requireRole, requireUser } from "./server/auth";
-import { countOnce, tooOften } from "./server/limits";
+import { countOnce, countOnceDb, tooOften, tooOftenDb } from "./server/limits";
+import { deleteStoredFile, readStoredFile, saveStoredFile } from "./server/files";
+import { ensureAllMonthlyVouchers, ensureMonthlyVouchers } from "./server/monthly-fees";
+import { lateBefore } from "./fee-schedule";
 import { liveRoom, liveRoomReady, type LiveRoom } from "./server/live-room";
 import { addDaysPK, parsePK, parseVideoSource, todayPK } from "./utils";
 
@@ -238,6 +242,13 @@ export const getFeeVouchersFn = createServerFn({ method: "GET" }).handler(async 
   const user = await requireRole(["admin", "student", "parent"]);
   const own = await ownStudentIds(user);
   if (own && own.length === 0) return [];
+  // Months 2, 3, ... of monthly batches are made by the LMS itself
+  try {
+    if (own) await ensureMonthlyVouchers(own);
+    else await ensureAllMonthlyVouchers();
+  } catch {
+    // The list still shows what is there; the hourly job tries again
+  }
   const rows = await dbQuery<{
     id: number;
     student_id: number;
@@ -250,17 +261,35 @@ export const getFeeVouchersFn = createServerFn({ method: "GET" }).handler(async 
     status: FeeVoucherRow["status"];
     paid_amount: string;
     paid_at: string | null;
+    period_no: number | null;
+    batch_title: string | null;
+    proof_status: string;
+    proof_method: string | null;
+    proof_transaction_id: string | null;
+    has_proof_file: number;
+    proof_note: string | null;
+    proof_submitted_at: string | null;
+    locks_weeks: number;
   }>(
     `SELECT fv.id, fv.student_id, fv.voucher_month, fv.amount, fv.due_date, fv.status, fv.paid_amount,
-            fv.paid_at, u.name AS student_name, u.roll_no, c.name AS class_name
+            fv.paid_at, u.name AS student_name, u.roll_no, COALESCE(bc.name, c.name) AS class_name,
+            fv.period_no, b.title AS batch_title, fv.proof_status, fv.proof_method, fv.proof_transaction_id,
+            fv.proof_file_id IS NOT NULL AS has_proof_file, fv.proof_note, fv.proof_submitted_at,
+            (fv.enrollment_id IS NOT NULL AND fv.status != 'paid' AND fv.proof_status != 'pending'
+              AND fv.due_date < ?) AS locks_weeks
      FROM fee_vouchers fv
      JOIN users u ON u.id = fv.student_id
      LEFT JOIN classes c ON c.id = u.class_id
+     LEFT JOIN batch_enrollments be ON be.id = fv.enrollment_id
+     LEFT JOIN batches b ON b.id = be.batch_id
+     LEFT JOIN classes bc ON bc.id = b.class_id
      ${own ? `WHERE fv.student_id IN (${marks(own)})` : ""}
-     ORDER BY fv.due_date DESC, fv.id DESC
+     ORDER BY fv.proof_status = 'pending' DESC, fv.due_date DESC, fv.id DESC
      LIMIT 5000`,
-    own ?? [],
+    [lateBefore(todayPK()), ...(own ?? [])],
   );
+  const proofStatus = (v: string): FeeVoucherRow["proofStatus"] =>
+    v === "pending" || v === "approved" || v === "rejected" ? v : "none";
   return rows.map((r) => ({
     id: r.id,
     studentId: r.student_id,
@@ -273,6 +302,15 @@ export const getFeeVouchersFn = createServerFn({ method: "GET" }).handler(async 
     status: r.status,
     paidAmount: Number(r.paid_amount),
     paidAt: r.paid_at,
+    periodNo: r.period_no === null ? null : Number(r.period_no),
+    batchTitle: r.batch_title,
+    proofStatus: proofStatus(r.proof_status),
+    proofMethod: r.proof_method,
+    proofTransactionId: r.proof_transaction_id,
+    hasProofFile: Boolean(Number(r.has_proof_file)),
+    proofNote: r.proof_note,
+    proofSubmittedAt: r.proof_submitted_at,
+    locksWeeks: Boolean(Number(r.locks_weeks)),
   }));
 });
 
@@ -327,6 +365,118 @@ export const receiveFeeFn = createServerFn({ method: "POST" })
     if (res.affectedRows === 0) {
       throw new Error("This is more than the remaining fee. Please reload the page and check.");
     }
+    // Paid in full at the office while a proof was waiting: that proof needs no more checking
+    await dbExec(
+      "UPDATE fee_vouchers SET proof_status = 'approved', proof_reviewed_at = NOW() WHERE id = ? AND status = 'paid' AND proof_status = 'pending'",
+      [voucherId],
+    );
+    return { ok: true };
+  });
+
+const PROOF_METHODS = ["JazzCash", "EasyPaisa", "Bank Transfer"] as const;
+
+/**
+ * Student or parent: sends the JazzCash, EasyPaisa or bank payment of a monthly voucher for the
+ * office to check, the same way as the first payment. While it waits, the weeks stay open.
+ */
+export const submitFeeProofFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      voucherId: number;
+      paymentMethod: string;
+      transactionId: string;
+      proofFileName?: string | null;
+      proofFileData?: string | null;
+    }) => data,
+  )
+  .handler(async ({ data }) => {
+    const user = await requireRole(["student", "parent"]);
+    const voucherId = input.id(data.voucherId, "the voucher");
+    const method = input.oneOf(data.paymentMethod, "how you paid", PROOF_METHODS);
+    const reference = input.text(data.transactionId, "the transaction ID", 120);
+    const proof = input.file(data.proofFileName, data.proofFileData);
+    const limitKey = `fee-proof:${user.id}`;
+    if (await tooOftenDb(limitKey, 10)) throw new Error("Too many tries. Please wait 15 minutes.");
+    await countOnceDb(limitKey);
+    const own = (await ownStudentIds(user)) ?? [];
+    await transaction(async (tx) => {
+      const [voucher] = await dbQuery<{ id: number; status: string; proof_status: string; proof_file_id: number | null }>(
+        `SELECT id, status, proof_status, proof_file_id FROM fee_vouchers
+         WHERE id = ? AND student_id IN (${own.length > 0 ? marks(own) : "NULL"}) LIMIT 1 FOR UPDATE`,
+        [voucherId, ...own],
+        tx,
+      );
+      if (!voucher) throw new Error("FORBIDDEN");
+      if (voucher.status === "paid") throw new Error("This fee is already paid.");
+      if (voucher.proof_status === "pending") throw new Error("Your payment is already with the office for checking.");
+      // One transaction pays one fee: not the first payment of a batch, not another month
+      const [used] = await dbQuery<{ id: number }>(
+        `SELECT id FROM batch_enrollments WHERE transaction_id = ? AND payment_method = ? AND status != 'rejected'
+         UNION ALL
+         SELECT id FROM fee_vouchers WHERE proof_transaction_id = ? AND proof_method = ?
+           AND proof_status IN ('pending', 'approved') AND id != ?
+         LIMIT 1`,
+        [reference, method, reference, method, voucherId],
+        tx,
+      );
+      if (used) throw new Error("This transaction ID was already used. Please check it.");
+      const fileId = proof ? await saveStoredFile(proof, tx) : null;
+      await dbExec(
+        `UPDATE fee_vouchers
+         SET proof_status = 'pending', proof_method = ?, proof_transaction_id = ?, proof_file_id = ?,
+             proof_file_name = ?, proof_note = NULL, proof_submitted_at = NOW(), proof_reviewed_at = NULL
+         WHERE id = ?`,
+        [method, reference, fileId, proof?.name ?? null, voucherId],
+        tx,
+      );
+      // The proof that was not accepted is replaced by the new one
+      if (voucher.proof_file_id) await deleteStoredFile(voucher.proof_file_id, tx);
+    });
+    return { ok: true };
+  });
+
+/** Admin: the receipt or screenshot sent with a monthly fee. */
+export const getFeeProofFn = createServerFn({ method: "GET" })
+  .validator((data: { voucherId: number }) => data)
+  .handler(async ({ data }): Promise<{ name: string; data: string }> => {
+    await requireRole(["admin"]);
+    const [row] = await dbQuery<{ file_id: number | null; name: string | null }>(
+      "SELECT proof_file_id AS file_id, proof_file_name AS name FROM fee_vouchers WHERE id = ?",
+      [input.id(data.voucherId, "the voucher")],
+    );
+    const stored = row?.file_id ? await readStoredFile(row.file_id) : null;
+    if (!stored) throw new Error("No receipt was sent with this payment.");
+    return { name: row?.name || stored.name, data: stored.data };
+  });
+
+/**
+ * Admin: accepts a sent payment (the voucher is paid in full and its weeks open) or returns it
+ * with a reason, so the student can send it again.
+ */
+export const reviewFeeProofFn = createServerFn({ method: "POST" })
+  .validator((data: { voucherId: number; decision: "approved" | "rejected"; note?: string }) => data)
+  .handler(async ({ data }) => {
+    await requireRole(["admin"]);
+    const voucherId = input.id(data.voucherId, "the voucher");
+    const decision = input.oneOf(data.decision, "approve or reject", ["approved", "rejected"] as const);
+    const note = input.optionalText(data.note, "The note", 255);
+    if (decision === "rejected" && !note) throw new Error("Please write why the payment was not accepted.");
+    // Two admins cannot decide the same payment twice
+    const res =
+      decision === "approved"
+        ? await dbExec(
+            `UPDATE fee_vouchers
+             SET proof_status = 'approved', proof_note = ?, proof_reviewed_at = NOW(),
+                 status = 'paid', paid_amount = amount, paid_at = NOW()
+             WHERE id = ? AND proof_status = 'pending' AND status != 'paid'`,
+            [note, voucherId],
+          )
+        : await dbExec(
+            `UPDATE fee_vouchers SET proof_status = 'rejected', proof_note = ?, proof_reviewed_at = NOW()
+             WHERE id = ? AND proof_status = 'pending'`,
+            [note, voucherId],
+          );
+    if (res.affectedRows === 0) throw new Error("This payment was already decided. Please reload the page.");
     return { ok: true };
   });
 
@@ -766,9 +916,8 @@ export const getLessonDiscussionsFn = createServerFn({ method: "GET" })
       if (own.length === 0) return [];
       const access = await studentClasses(own);
       if (!access.open.includes(lesson.class_id)) throw lockedError(access, lesson.class_id);
-      if (!weekTimes(access, lesson.class_id, lesson.week_no).open) {
-        throw new Error("This week is not open yet.");
-      }
+      const times = weekTimes(access, lesson.class_id, lesson.week_no);
+      if (!times.open) throw weekClosedError(times);
       if (user.role === "parent") parentIds = own;
     }
 
@@ -866,9 +1015,8 @@ export const createDoubtThreadFn = createServerFn({ method: "POST" })
         [lessonId, subjectId],
       );
       if (!lesson) throw new Error("This lecture was not found.");
-      if (!weekTimes(access, subject.class_id, lesson.week_no).open) {
-        throw new Error("This week is not open yet.");
-      }
+      const times = weekTimes(access, subject.class_id, lesson.week_no);
+      if (!times.open) throw weekClosedError(times);
     }
 
     return transaction(async (tx) => {

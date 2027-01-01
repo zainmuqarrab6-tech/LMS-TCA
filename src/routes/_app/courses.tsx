@@ -267,7 +267,11 @@ function Outline({
                   <h3 className="break-words font-display text-sm font-bold text-academy-navy sm:text-base">{week.title}</h3>
                   {!week.open && (
                     <p className="mt-0.5 text-xs font-semibold text-amber-800">
-                      {week.opensAt ? `Opens on ${formatDateTimePK(week.opensAt)}` : "Locked"}
+                      {week.feeLocked
+                        ? "Opens after your monthly fee is paid (see Fee Status)"
+                        : week.opensAt
+                          ? `Opens on ${formatDateTimePK(week.opensAt)}`
+                          : "Locked"}
                     </p>
                   )}
                 </div>
@@ -391,7 +395,7 @@ function useOutline(subjectId: number) {
     queryKey: ["outline", subjectId],
     queryFn: () => getOutlineFn({ data: { subjectId } }),
     // The next week opens by itself
-    refetchInterval: (q) => refreshAt((q.state.data ?? []).filter((w) => !w.open).map((w) => w.opensAt)),
+    refetchInterval: (q) => refreshAt((q.state.data ?? []).filter((w) => !w.open && !w.feeLocked).map((w) => w.opensAt)),
   });
 }
 

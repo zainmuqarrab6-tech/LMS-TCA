@@ -35,6 +35,9 @@ If the admin password is lost: set a new `ADMIN_PASSWORD` and `ADMIN_PASSWORD_RE
 - Dates are stored and shown in Pakistan time.
 - Nobody is marked present automatically.
 - A fee voucher is never overwritten. Its status follows from the money received.
+- Monthly batches (`fee_period = 'monthly'`): the enrollment payment is month 1. The LMS makes the voucher of month 2, 3, … itself, 7 days before it is due (due = batch start + 1, 2, … months; none after the batch end date). It runs at start, every hour, and when a student opens the dashboard or Fee Status. A voucher the admin already made by hand for that student and month is taken over, not billed twice.
+- The student (or parent) pays by JazzCash, EasyPaisa or bank and sends the transaction ID and receipt from **Fee Status**. The admin checks it on **Fee Status** ("Check payment"): accept marks the month paid, return needs a reason and the student can send again. One transaction ID pays one fee.
+- When a monthly voucher is more than 7 days late and no payment is waiting for the office, the weeks of that course that open on or after its due date close until it is paid. Earlier weeks stay open. The numbers are in `src/lib/fee-schedule.ts`.
 - A quiz runs on the clock of the server and can be taken once, unless the teacher allows it again.
 - The video player hides the YouTube controls, but a skilled person can still find the video address. YouTube cannot fully protect a video.
 
