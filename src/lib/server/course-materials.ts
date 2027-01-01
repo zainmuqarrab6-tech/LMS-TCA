@@ -4,7 +4,10 @@ import { SESSION_COOKIE, getSessionUserFromToken } from "./auth";
 import { dbQuery } from "./db";
 import { ownStudentIds, studentClasses, taughtClassIds, weekTimes } from "./access";
 
-const MATERIALS_ROOT = path.resolve(process.cwd(), "private", "course-materials");
+const MATERIALS_ROOT = path.resolve(
+  process.env["MATERIALS_DIR"] || path.join(process.cwd(), "private"),
+  "course-materials",
+);
 
 const MIME_BY_EXT: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -52,7 +55,12 @@ export async function handleCourseMaterial(request: Request): Promise<Response> 
     return new Response("Sign in required to access course materials.", { status: 401 });
   }
 
-  const urlPath = decodeURIComponent(new URL(request.url).pathname);
+  let urlPath: string;
+  try {
+    urlPath = decodeURIComponent(new URL(request.url).pathname);
+  } catch {
+    return new Response("Invalid file path.", { status: 400 });
+  }
   const rel = urlPath.replace(/^\/course-materials\//, "");
   if (!rel || rel.includes("..") || rel.includes("\\") || !/^[A-Za-z0-9/_.-]+$/.test(rel)) {
     return new Response("Invalid file path.", { status: 400 });

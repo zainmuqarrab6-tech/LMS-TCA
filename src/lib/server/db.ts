@@ -17,6 +17,7 @@ import schemaSql from "../../../database/schema.sql?raw";
 export class DbError extends Error {
   constructor(readonly code: string) {
     super(code === "ER_DUP_ENTRY" ? "This entry already exists." : "SERVER_ERROR");
+    this.name = "DbError";
   }
 }
 

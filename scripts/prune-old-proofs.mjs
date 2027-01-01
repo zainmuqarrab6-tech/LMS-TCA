@@ -50,7 +50,12 @@ async function main() {
     for (const o of orphans) {
       await conn.execute("DELETE FROM stored_files WHERE id = ?", [o.id]);
     }
-    console.log(`[TCA-LMS] Pruned ${rows.length} old payment proof(s) and ${orphans.length} orphan(s).`);
+    const [rateRes] = await conn.execute(
+      "DELETE FROM rate_limits WHERE window_start < DATE_SUB(NOW(), INTERVAL 1 DAY)",
+    );
+    console.log(
+      `[TCA-LMS] Pruned ${rows.length} old payment proof(s), ${orphans.length} orphan(s), and ${rateRes.affectedRows ?? 0} expired rate limit(s).`,
+    );
   } finally {
     await conn.end();
   }

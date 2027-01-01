@@ -414,6 +414,11 @@ function ApplyPage() {
                 ) : (
                   <fieldset className="min-w-0 space-y-2.5">
                     <legend className="mb-1 text-sm font-semibold text-academy-navy">Choose Your Course Batch</legend>
+                    {fieldErrors["batchId"] && (
+                      <p role="alert" className="text-xs font-semibold text-rose-700">
+                        {fieldErrors["batchId"]}
+                      </p>
+                    )}
                     {visibleBatches.map((b) => (
                       <label
                         key={b.id}

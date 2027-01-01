@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build && node -e \"require('fs').copyFileSync('app.cjs','.output/app.cjs')\"",
+    "build": "vite build && node -e \"const fs=require('fs');fs.copyFileSync('app.cjs','.output/app.cjs');if(fs.existsSync('private'))fs.cpSync('private','.output/private',{recursive:true})\"",
     "preview": "vite preview",
     "start": "node run-server.js",
     "typecheck": "tsc --noEmit",
