@@ -118,6 +118,7 @@ export interface BatchEnrollmentAdminRow {
   status: "pending" | "approved" | "rejected";
   receiptNo?: string | null;
   receiptIssuedAt?: string | null;
+  receiptEmailedAt?: string | null;
   adminNote: string | null;
   createdAt: string;
 }
@@ -280,6 +281,8 @@ export interface QuizItem {
   isPublished: boolean;
   questionCount: number;
   attemptCount: number;
+  startedAt?: string | null;
+  secondsLeft?: number | null;
   children?: ChildResult[];
   myAttempt?: {
     id: number;

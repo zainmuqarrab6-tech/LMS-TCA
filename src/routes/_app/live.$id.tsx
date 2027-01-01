@@ -134,13 +134,20 @@ function Chat({ id }: { id: number }) {
     refetchInterval: 5000,
   });
   const last = messages.data?.at(-1)?.id;
+  const didInitScroll = useRef(false);
   useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight });
+    const el = list.current;
+    if (!el || !last) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+    if (!didInitScroll.current || nearBottom) {
+      el.scrollTo({ top: el.scrollHeight });
+      didInitScroll.current = true;
+    }
   }, [last]);
   return (
     <section className="lms-card flex h-[26rem] min-w-0 flex-col p-4 lg:h-[32rem]">
       <h2 className="font-display text-base font-bold text-academy-navy">Questions in this class</h2>
-      <div ref={list} className="min-h-0 flex-1 space-y-2 overflow-y-auto py-3">
+      <div ref={list} aria-live="polite" className="min-h-0 flex-1 space-y-2 overflow-y-auto py-3">
         {!messages.data?.length ? (
           <ListState query={messages} empty="No messages yet." />
         ) : (

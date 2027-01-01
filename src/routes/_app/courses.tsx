@@ -495,12 +495,14 @@ function Lectures({ subject }: { subject: SubjectItem }) {
   const [lessonId, setLessonId] = useState<number | null>(null);
   const [editing, setEditing] = useState<LessonItem | "new" | null>(null);
   const [week, setWeek] = useState<CourseWeek | "new" | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const outline = useOutline(subject.id);
   const openWeeks = outline.data?.filter((w) => w.open).length ?? 0;
   const lessons = useQuery({
     // A newly opened week brings its lectures
     queryKey: ["lessons", subject.id, openWeeks],
     queryFn: () => getLessonsFn({ data: { subjectId: subject.id } }),
+    enabled: outline.isSuccess,
     placeholderData: keepPreviousData,
   });
   // Without a choice: the first lecture that is not finished, so a student goes on where they stopped
@@ -598,14 +600,17 @@ function Lectures({ subject }: { subject: SubjectItem }) {
                   )}
                   <button
                     type="button"
+                    disabled={deleting}
                     className={`${dangerBtn} flex-1`}
                     onClick={async () => {
                       if (!window.confirm(`Delete the lecture "${lesson.title}"? Its assignment and the work of students stay.`)) return;
+                      setDeleting(true);
                       await save(() => deleteLessonFn({ data: { id: lesson.id } }), "Lecture deleted.", "It could not be deleted.");
                       await reload();
+                      setDeleting(false);
                     }}
                   >
-                    <Trash2 className="size-4" /> Delete
+                    <Trash2 className="size-4" /> {deleting ? "Deleting…" : "Delete"}
                   </button>
                 </div>
               )}

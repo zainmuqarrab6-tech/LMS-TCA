@@ -1,5 +1,5 @@
 import { findAcademyCourseByTitle } from "../academy-courses";
-import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo, generateReceiptNo } from "./enrollment";
+import { OPEN_FOR_NEW, createEnrollment } from "./enrollment";
 import * as input from "../input";
 import { NOT_PAID } from "../types";
 import { hashPassword } from "./password";
@@ -53,6 +53,15 @@ export async function handlePublicApi(request: Request): Promise<Response> {
   }
 
   try {
+    if (path === "/api/public/health" && request.method === "GET") {
+      try {
+        await dbQuery("SELECT 1");
+        return jsonResponse(request, { ok: true });
+      } catch {
+        return jsonResponse(request, { ok: false }, 503);
+      }
+    }
+
     if (path === "/api/public/catalog" && request.method === "GET") {
       const [classRows, batchRows, comingSoonRows, paymentSettings] = await Promise.all([
         dbQuery<{ id: number; name: string; stream: string; session_year: string }>(
@@ -234,20 +243,6 @@ export async function handlePublicApi(request: Request): Promise<Response> {
       const transactionId = payNow ? input.text(data["transactionId"], "the transaction ID", 120) : null;
       const proof = payNow ? input.file(data["proofFileName"], data["proofFileData"]) : null;
 
-      if (transactionId) {
-        const [used] = await dbQuery(
-          "SELECT id FROM batch_enrollments WHERE transaction_id = ? AND payment_method = ? AND status != 'rejected'",
-          [transactionId, paymentMethod],
-        );
-        if (used) {
-          return jsonResponse(
-            request,
-            { ok: false, error: "This transaction ID has already been submitted. Please verify it." },
-            409,
-          );
-        }
-      }
-
       const hash = hashPassword(password);
       let applicationNo = "";
       try {
@@ -258,37 +253,17 @@ export async function handlePublicApi(request: Request): Promise<Response> {
             [name, email, hash, phone, fatherName, cnic, gender, city, qualification, address],
             tx,
           );
-          const studentId = userRes.insertId;
-          const appNo = await generateApplicationNo(tx);
-          const enrIns = await dbExec(
-            `INSERT INTO batch_enrollments
-               (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              appNo,
-              batchId,
-              studentId,
-              preferredTiming,
-              applicantNotes,
-              paymentMethod,
-              transactionId,
-              payNow ? feeAmount : 0,
-              mustPay ? 0 : 1,
-              proof?.name ?? null,
-              proof?.data ?? null,
-              mustPay ? "pending" : "approved",
-            ],
-            tx,
-          );
-          if (!mustPay) {
-            await dbExec(
-              "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
-              [generateReceiptNo(enrIns.insertId), enrIns.insertId],
-              tx,
-            );
-            await dbExec(SET_CLASS, [batchId, studentId], tx);
-          }
-          return appNo;
+          const enr = await createEnrollment(tx, {
+            batchId,
+            studentId: userRes.insertId,
+            feeAmount,
+            paymentMethod,
+            transactionId,
+            proof,
+            preferredTiming,
+            applicantNotes,
+          });
+          return enr.applicationNo;
         });
       } catch (err) {
         if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
@@ -370,7 +345,7 @@ export async function handlePublicApi(request: Request): Promise<Response> {
          JOIN users u ON u.id = be.student_id
          JOIN batches b ON b.id = be.batch_id
          JOIN classes c ON c.id = b.class_id
-         WHERE UPPER(be.application_no) = ?
+         WHERE be.application_no = ?
          LIMIT 1`,
         [appNo],
       );

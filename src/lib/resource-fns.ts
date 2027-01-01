@@ -40,9 +40,17 @@ export const getCourseResourcesFn = createServerFn({ method: "GET" })
     const access = ownIds ? await studentClasses(ownIds) : null;
     if (access && access.member.length === 0) return [];
 
-    const scope = await subjectScope(user);
-    const whereParts = [scope.where];
-    const params: (string | number)[] = [...scope.params];
+    // Paid students/parents see locked resources (with fileUrl: null & opensAt) even before batch start
+    const whereParts: string[] = [];
+    const params: (string | number)[] = [];
+    if (access) {
+      whereParts.push(`s.class_id IN (${access.member.map(() => "?").join(", ")})`);
+      params.push(...access.member);
+    } else {
+      const scope = await subjectScope(user);
+      whereParts.push(scope.where);
+      params.push(...scope.params);
+    }
 
     if (subjectId) {
       whereParts.push("cr.subject_id = ?");

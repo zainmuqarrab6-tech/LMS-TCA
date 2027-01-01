@@ -16,12 +16,14 @@ import {
 } from "./server/auth";
 import { countOnce, forget, tooOften } from "./server/limits";
 import { announcementScope } from "./server/announcements";
+import { log } from "./server/logger";
 
 export const getCurrentUserFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<SessionUser | null> => {
     try {
       return await getSessionUser();
-    } catch {
+    } catch (err) {
+      log("error", "auth.currentUser", err);
       return null;
     }
   },
@@ -44,7 +46,7 @@ export const loginFn = createServerFn({ method: "POST" })
 
     try {
       const [user] = await dbQuery<{ id: number; name: string; password_hash: string; is_active: number }>(
-        "SELECT id, name, password_hash, is_active FROM users WHERE LOWER(email) = ? LIMIT 1",
+        "SELECT id, name, password_hash, is_active FROM users WHERE email = ? LIMIT 1",
         [email],
       );
       // An unknown address takes as long as a wrong password, so addresses cannot be guessed.
@@ -92,13 +94,18 @@ export const changeMyPasswordFn = createServerFn({ method: "POST" })
 
 export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(async () => {
   const user = await requireUser();
-  const studentIds = (await ownStudentIds(user)) ?? [];
+  const ownIds = await ownStudentIds(user);
+  const studentIds = ownIds ?? [];
+  const access = ownIds ? await studentClasses(studentIds) : null;
+  const ctx = { studentIds: ownIds, access };
   const count = async (sql: string, params: number[] = []) =>
     Number((await dbQuery<{ cnt: number }>(sql, params))[0]?.cnt ?? 0);
 
-  const byAssignment = await subjectScope(user, "a.teacher_id");
-  const byLive = await liveClassScope(user);
-  const news = await announcementScope(user);
+  const [byAssignment, byLive, news] = await Promise.all([
+    subjectScope(user, "a.teacher_id", ctx),
+    liveClassScope(user, ctx),
+    announcementScope(user, ctx),
+  ]);
 
   let subjectCount: Promise<number>;
   let studentCount = Promise.resolve(0);
@@ -118,7 +125,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       );
     }
   } else {
-    const { open } = await studentClasses(studentIds);
+    const open = access?.open ?? [];
     subjectCount =
       open.length > 0
         ? count(`SELECT COUNT(*) AS cnt FROM subjects WHERE class_id IN (${marks(open)})`, open)
@@ -126,7 +133,6 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
   }
 
   // Work that can still be handed in: until its date, or until its week of the batch ends
-  const access = user.role === "student" || user.role === "parent" ? await studentClasses(studentIds) : null;
   const openAssignments = dbQuery<{ class_id: number; week_no: number | null; in_time: number | null }>(
     `SELECT s.class_id, w.week_no, a.due_date >= NOW() AS in_time
      FROM assignments a JOIN subjects s ON s.id = a.subject_id LEFT JOIN course_weeks w ON w.id = a.week_id

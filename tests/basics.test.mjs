@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as input from "../src/lib/input.ts";
-import { addDaysPK, errorText, formatDatePK, formatDateTimePK, parseVideoSource, sessionEnd, todayPK, toNotesPreviewUrl } from "../src/lib/utils.ts";
+import {
+  addDaysPK,
+  errorText,
+  formatDatePK,
+  formatDateTimePK,
+  formatFileSize,
+  parseVideoSource,
+  sessionEnd,
+  todayPK,
+  toNotesPreviewUrl,
+  validateUploadFile,
+} from "../src/lib/utils.ts";
 
 test("dates are Pakistan time wherever the server runs", () => {
   assert.equal(todayPK(new Date("2026-12-31T20:00:00Z")), "2027-01-01");
@@ -76,8 +87,23 @@ test("video links", () => {
   }
 });
 
-test("technical errors are not shown to people", () => {
+test("technical errors are not shown to people, while real messages stay intact", () => {
   assert.equal(errorText(new Error("SERVER_ERROR"), "Failed."), "Failed.");
+  assert.equal(errorText(new Error("DB_NOT_READY"), "Failed."), "The server is still starting up. Please try again in a few seconds.");
+  assert.equal(errorText(new TypeError("Failed to fetch"), "Failed."), "Failed.");
   assert.equal(errorText(new Error("Failed to fetch"), "Failed."), "Failed.");
+  assert.equal(errorText(new Error("Computer Networking"), "Failed."), "Computer Networking");
   assert.equal(errorText(new Error("Marks must be between 0 and 20."), "Failed."), "Marks must be between 0 and 20.");
+});
+
+test("file size formatting and pre-submit validation", () => {
+  assert.equal(formatFileSize(512), "512 B");
+  assert.equal(formatFileSize(2048), "2 KB");
+  assert.equal(formatFileSize(2 * 1024 * 1024), "2.0 MB");
+  const bigPdf = { name: "notes.pdf", type: "application/pdf", size: 5 * 1024 * 1024 };
+  assert.match(validateUploadFile(bigPdf, ["pdf", "png"]) || "", /too large/i);
+  const badExt = { name: "evil.html", type: "text/html", size: 100 };
+  assert.match(validateUploadFile(badExt, ["pdf", "png"]) || "", /not allowed/i);
+  const bigPhoto = { name: "receipt.jpg", type: "image/jpeg", size: 6 * 1024 * 1024 };
+  assert.equal(validateUploadFile(bigPhoto, ["pdf", "jpg", "jpeg"]), null);
 });

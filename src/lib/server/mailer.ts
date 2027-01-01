@@ -1,4 +1,4 @@
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 import type { OfficialFeeReceipt } from "../types";
 import { formatDatePK, formatDateTimePK, formatFeePKR } from "../utils";
 
@@ -128,6 +128,8 @@ export function buildReceiptEmailHtml(r: OfficialFeeReceipt): string {
 </html>`;
 }
 
+import { log } from "./logger";
+
 export async function sendFeeReceiptEmail(
   receipt: OfficialFeeReceipt,
 ): Promise<{ sent: boolean; reason?: string }> {
@@ -143,12 +145,7 @@ export async function sendFeeReceiptEmail(
     process.env["SMTP_FROM"]?.trim() || `The Century Academy <${user}>`;
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure,
-      auth: { user, pass },
-    });
+    const transporter = getTransporter({ host, port, secure, user, pass });
     const bcc = user.toLowerCase() !== receipt.studentEmail.toLowerCase() ? user : undefined;
     await transporter.sendMail({
       from,
@@ -160,7 +157,36 @@ export async function sendFeeReceiptEmail(
     });
     return { sent: true };
   } catch (err) {
-    console.error("[lms receipt mailer]", err);
+    log("error", "mailer.receipt", err, {
+      receiptNo: receipt.receiptNo,
+      enrollmentId: receipt.enrollmentId,
+    });
     return { sent: false, reason: "SEND_FAILED" };
   }
+}
+
+let cachedTransporter: Transporter | null = null;
+let cachedTransportKey = "";
+
+function getTransporter(cfg: {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}): Transporter {
+  const key = `${cfg.host}|${cfg.port}|${cfg.secure}|${cfg.user}|${cfg.pass}`;
+  if (!cachedTransporter || cachedTransportKey !== key) {
+    cachedTransporter = nodemailer.createTransport({
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      auth: { user: cfg.user, pass: cfg.pass },
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 20_000,
+    });
+    cachedTransportKey = key;
+  }
+  return cachedTransporter;
 }

@@ -9,6 +9,8 @@ import {
   BASIC_COMPUTER_RESOURCES,
   BASIC_COMPUTER_WEEKS,
 } from "./basic-computer-curriculum";
+import { log } from "./logger";
+import { applySchemaMigrations } from "./migrations";
 import schemaSql from "../../../database/schema.sql?raw";
 
 /** A failed query. Browsers get this short text; the details go to the server log only. */
@@ -23,6 +25,7 @@ type Param = string | number | null;
 
 let pool: mysql.Pool | null = null;
 let ready: Promise<void> | null = null;
+let lastFail = 0;
 
 function getPool(): mysql.Pool {
   if (!pool) {
@@ -33,13 +36,23 @@ function getPool(): mysql.Pool {
       password: process.env["DB_PASSWORD"] || "",
       database: process.env["DB_NAME"] || "tca_lms",
       waitForConnections: true,
-      connectionLimit: 10,
+      connectionLimit: Number(process.env["DB_POOL"] || 8),
       queueLimit: 0,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 10_000,
+      maxIdle: 5,
+      idleTimeout: 60_000,
       // Dates stay the text that is stored ("2026-12-30 18:00:00"), always Pakistan time.
       dateStrings: true,
     });
     pool.on("connection", (connection) => {
-      connection.query("SET time_zone = '+05:00'");
+      // mysql2/promise emits the callback-style core connection on "connection"
+      (connection as unknown as { query: (sql: string, cb: (err: unknown) => void) => void }).query(
+        "SET time_zone = '+05:00'",
+        (err) => {
+          if (err) log("error", "db.timezone", err);
+        },
+      );
     });
   }
   return pool;
@@ -75,6 +88,9 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["batches", "fee_period", "VARCHAR(20) NOT NULL DEFAULT 'total'"],
   ["batch_enrollments", "receipt_no", "VARCHAR(40) NULL"],
   ["batch_enrollments", "receipt_issued_at", "DATETIME NULL"],
+  ["batch_enrollments", "receipt_emailed_at", "DATETIME NULL"],
+  ["batch_enrollments", "proof_file_id", "INT NULL"],
+  ["assignment_submissions", "submission_file_id", "INT NULL"],
 ];
 
 /** Ensures only the 10 skill courses (3 Months / 6 Months) exist in classes + subjects, and removes unused school classes. */
@@ -140,7 +156,7 @@ const BASIC_IT_TITLE = "Basic Computer Course";
 const JAN15_START_DATE = "2027-01-15";
 const JAN15_START_TIME = "16:00:00";
 const JAN15_END_DATE = "2027-04-14";
-const JAN15_DEFAULT_FEE = 15000;
+const JAN15_DEFAULT_FEE = 1500;
 const JAN15_PAYMENT_INSTRUCTIONS =
   "Pay at Campus Office (P54 Usman Colony, Near Maqsooda Zia Hospital, Sargodha Road, Faisalabad) or contact WhatsApp +92 313 8272600 for JazzCash / EasyPaisa / Bank Account details. Your batch lectures will unlock as soon as the office confirms your fee payment.";
 
@@ -152,13 +168,6 @@ const BASIC_IT_WEEKS: [weekNo: number, title: string, topics: string][] = BASIC_
 
 /** One-time rename so existing DB rows switch cleanly to "Basic Computer Course" without creating duplicates. */
 async function renameBasicComputerCourse(connection: mysql.PoolConnection): Promise<void> {
-  const migrationName = "rename_basic_computer_course_v1";
-  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
-    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
-    [migrationName],
-  );
-  if (applied.length > 0) return;
-
   const [alreadyNew] = await connection.execute<mysql.RowDataPacket[]>(
     "SELECT id FROM classes WHERE LOWER(name) = LOWER('Basic Computer Course') LIMIT 1",
   );
@@ -176,19 +185,10 @@ async function renameBasicComputerCourse(connection: mysql.PoolConnection): Prom
          description = REPLACE(COALESCE(description, ''), 'Computer Basic Course', 'Basic Computer Course')
      WHERE title = 'Batch 1 — Computer Basic Course (3 Months)'`,
   );
-
-  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
 
 /** One-time launch setup: Batch 1 of Basic Computer Course opens 15 Jan 2027; all other courses are Coming Soon. */
 async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise<void> {
-  const migrationName = "seed_jan15_launch_batches_v1";
-  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
-    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
-    [migrationName],
-  );
-  if (applied.length > 0) return;
-
   // A. Close legacy Digital Skills batch so only Computer Basic Course (15 Jan) is open.
   await connection.execute(
     `UPDATE batches b JOIN classes c ON c.id = b.class_id
@@ -259,8 +259,8 @@ async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise
   );
   for (const row of otherClasses) {
     await connection.execute(
-      `INSERT INTO batches (title, class_id, fee_amount, start_date, start_time, end_date, description, payment_instructions, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      `INSERT INTO batches (title, class_id, fee_amount, fee_period, start_date, start_time, end_date, description, payment_instructions, is_active)
+       VALUES (?, ?, ?, 'monthly', ?, ?, ?, ?, ?, 0)`,
       [
         "Batch 1 — Coming Soon",
         Number(row["id"]),
@@ -273,36 +273,19 @@ async function seedJan15LaunchBatches(connection: mysql.PoolConnection): Promise
       ],
     );
   }
-
-  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
 
 /** One-time update: Basic Computer Course fee is Rs. 1,500 per month. */
 async function setBasicComputerMonthlyFee(connection: mysql.PoolConnection): Promise<void> {
-  const migrationName = "set_basic_computer_monthly_fee_v1";
-  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
-    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
-    [migrationName],
-  );
-  if (applied.length > 0) return;
-
   await connection.execute(
     `UPDATE batches b JOIN classes c ON c.id = b.class_id
      SET b.fee_amount = 1500, b.fee_period = 'monthly'
      WHERE LOWER(c.name) = LOWER('Basic Computer Course')`,
   );
-  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
 
 /** One-time curriculum seed: 12 weeks, 202 short video slots (links added later), and 12 assignments. */
 async function seedBasicComputerCurriculum(connection: mysql.PoolConnection): Promise<void> {
-  const migrationName = "seed_basic_computer_curriculum_v1";
-  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
-    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
-    [migrationName],
-  );
-  if (applied.length > 0) return;
-
   const [subjectRows] = await connection.execute<mysql.RowDataPacket[]>(
     `SELECT s.id, s.teacher_id
      FROM subjects s
@@ -413,19 +396,10 @@ async function seedBasicComputerCurriculum(connection: mysql.PoolConnection): Pr
       BASIC_IT_TITLE,
     ],
   );
-
-  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
 }
 
 /** One-time seed: Resources (notes/slides/practice), 4 quizzes (40 MCQs), lesson notes links, assignment attachments & 3 announcements. */
 async function seedBasicComputerMaterials(connection: mysql.PoolConnection): Promise<void> {
-  const migrationName = "seed_basic_computer_materials_v1";
-  const [applied] = await connection.execute<mysql.RowDataPacket[]>(
-    "SELECT name FROM app_migrations WHERE name = ? LIMIT 1",
-    [migrationName],
-  );
-  if (applied.length > 0) return;
-
   const [subjectRows] = await connection.execute<mysql.RowDataPacket[]>(
     `SELECT s.id, s.class_id, s.teacher_id
      FROM subjects s
@@ -551,13 +525,41 @@ async function seedBasicComputerMaterials(connection: mysql.PoolConnection): Pro
       );
     }
   }
+}
 
-  await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [migrationName]);
+/** Runs a data migration or content seed once inside a transaction, recorded in app_migrations. */
+export async function runOnce(
+  connection: mysql.PoolConnection,
+  name: string,
+  work: (conn: mysql.PoolConnection) => Promise<void>,
+): Promise<boolean> {
+  const [done] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT 1 FROM app_migrations WHERE name = ? LIMIT 1",
+    [name],
+  );
+  if (done.length > 0) return false;
+  await connection.beginTransaction();
+  try {
+    await work(connection);
+    await connection.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [name]);
+    await connection.commit();
+    return true;
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  }
 }
 
 async function prepareDatabase(): Promise<void> {
   const connection = await getPool().getConnection();
+  let lockHeld = false;
   try {
+    const [lockRows] = await connection.query<mysql.RowDataPacket[]>(
+      "SELECT GET_LOCK('tca_lms_prepare', 30) AS acquired",
+    );
+    lockHeld = Number(lockRows[0]?.["acquired"] ?? 0) === 1;
+
+    // 1. Fatal schema steps (tables, added columns, enum fixes, numbered schema migrations)
     const statements = schemaSql
       .replace(/^\s*--.*$/gm, "")
       .split(/;\s*(?:\r?\n|$)/)
@@ -591,31 +593,43 @@ async function prepareDatabase(): Promise<void> {
       await connection.query("ALTER TABLE live_classes MODIFY platform VARCHAR(40) NOT NULL DEFAULT 'Zoom'");
     }
 
-    // Backfill payment_confirmed for previously approved enrollments
-    await connection.query(
-      "UPDATE batch_enrollments SET payment_confirmed = 1 WHERE status = 'approved' AND payment_confirmed = 0",
-    );
+    await applySchemaMigrations(connection);
 
-    // Backfill receipt numbers for previously confirmed enrollments
-    await connection.query(
-      `UPDATE batch_enrollments
-       SET receipt_no = CONCAT('TCA-RCP-', YEAR(COALESCE(reviewed_at, created_at)), '-', LPAD(id, 4, '0')),
-           receipt_issued_at = COALESCE(reviewed_at, created_at)
-       WHERE status = 'approved' AND payment_confirmed = 1 AND receipt_no IS NULL`,
-    );
+    // 2. One-time backfills (tracked in app_migrations — never re-run on every restart)
+    const oneTimeBackfills: Array<{ name: string; fn: (c: mysql.PoolConnection) => Promise<void> }> = [
+      {
+        name: "backfill_payment_confirmed_v1",
+        fn: async (c) => {
+          await c.query(
+            "UPDATE batch_enrollments SET payment_confirmed = 1 WHERE status = 'approved' AND payment_confirmed = 0",
+          );
+        },
+      },
+      {
+        name: "backfill_receipt_numbers_v1",
+        fn: async (c) => {
+          await c.query(
+            `UPDATE batch_enrollments
+             SET receipt_no = CONCAT('TCA-RCP-', YEAR(COALESCE(reviewed_at, created_at)), '-', LPAD(id, 4, '0')),
+                 receipt_issued_at = COALESCE(reviewed_at, created_at)
+             WHERE status = 'approved' AND payment_confirmed = 1 AND receipt_no IS NULL`,
+          );
+        },
+      },
+    ];
+    for (const bf of oneTimeBackfills) {
+      try {
+        await runOnce(connection, bf.name, bf.fn);
+      } catch (err) {
+        log("error", "db.backfill", err, { migration: bf.name });
+      }
+    }
 
     // Seed default global payment settings row (editable from Admin Dashboard -> Payment Accounts)
     await connection.execute(
       "INSERT IGNORE INTO payment_settings (id, campus_note, whatsapp_number) VALUES (1, ?, ?)",
       [JAN15_PAYMENT_INSTRUCTIONS, "+92 313 8272600"],
     );
-
-    if (process.env["NODE_ENV"] !== "test") {
-      await renameBasicComputerCourse(connection);
-      await syncAcademyCourses(connection);
-      await seedJan15LaunchBatches(connection);
-      await setBasicComputerMonthlyFee(connection);
-    }
 
     const email = (process.env["ADMIN_EMAIL"] || "").trim().toLowerCase();
     const password = process.env["ADMIN_PASSWORD"] || "";
@@ -630,30 +644,66 @@ async function prepareDatabase(): Promise<void> {
         );
       } else if (process.env["ADMIN_PASSWORD_RESET_ON_BOOT"] === "true") {
         await connection.execute(
-          "UPDATE users SET password_hash = ?, is_active = 1 WHERE LOWER(email) = ? AND role = 'admin'",
+          "UPDATE users SET password_hash = ?, is_active = 1 WHERE email = ? AND role = 'admin'",
           [hashPassword(password), email],
         );
       }
     }
 
+    // 3. One-time content seeds (non-fatal: log and continue so a seed error never takes down the site)
     if (process.env["NODE_ENV"] !== "test") {
-      await seedBasicComputerCurriculum(connection);
-      await seedBasicComputerMaterials(connection);
+      const seeds: Array<{ name: string; fn: (c: mysql.PoolConnection) => Promise<void> }> = [
+        { name: "rename_basic_computer_course_v1", fn: renameBasicComputerCourse },
+        {
+          name: "sync_academy_courses_v1",
+          fn: async (c) => {
+            await syncAcademyCourses(c);
+          },
+        },
+        { name: "seed_jan15_launch_batches_v1", fn: seedJan15LaunchBatches },
+        { name: "set_basic_computer_monthly_fee_v1", fn: setBasicComputerMonthlyFee },
+        { name: "seed_basic_computer_curriculum_v1", fn: seedBasicComputerCurriculum },
+        { name: "seed_basic_computer_materials_v1", fn: seedBasicComputerMaterials },
+      ];
+      for (const s of seeds) {
+        try {
+          await runOnce(connection, s.name, s.fn);
+        } catch (err) {
+          log("error", "db.seed", err, { seed: s.name });
+        }
+      }
     }
   } finally {
+    if (lockHeld) {
+      await connection.query("SELECT RELEASE_LOCK('tca_lms_prepare')").catch(() => {});
+    }
     connection.release();
   }
 }
 
-/** Tables are created and updated by the portal itself, once per start. */
+/** Tables are created and updated by the portal itself, once per start with retry back-off. */
 async function whenReady(): Promise<void> {
-  ready ??= prepareDatabase();
-  try {
-    await ready;
-  } catch (err) {
-    ready = null;
-    throw err;
+  if (!ready && Date.now() - lastFail < 10_000) {
+    throw new DbError("DB_NOT_READY");
   }
+  ready ??= prepareDatabase().catch((err) => {
+    ready = null;
+    lastFail = Date.now();
+    log("error", "db.boot", err);
+    throw err;
+  });
+  await ready;
+}
+
+/** Warms up database schema and seeds right at server start so first visitor doesn't wait. */
+export function warmDatabase(): void {
+  whenReady().catch(() => {});
+}
+
+/** Resets startup latch for automated tests verifying repeated prepareDatabase() idempotency. */
+export function resetDatabaseReadyForTest(): void {
+  ready = null;
+  lastFail = 0;
 }
 
 async function run(runner: Runner | null, sql: string, params: Param[]) {
@@ -663,7 +713,9 @@ async function run(runner: Runner | null, sql: string, params: Param[]) {
     return result;
   } catch (err) {
     const code = (err as { code?: string }).code || "UNKNOWN";
-    if (code !== "ER_DUP_ENTRY") console.error("[lms database]", err);
+    if (code !== "ER_DUP_ENTRY" && code !== "DB_NOT_READY") {
+      log("error", "db.query", err, { code });
+    }
     throw new DbError(code);
   }
 }
@@ -689,7 +741,7 @@ export async function transaction<T>(work: (tx: Runner) => Promise<T>): Promise<
   try {
     await whenReady();
   } catch (err) {
-    console.error("[lms database]", err);
+    log("error", "db.tx.boot", err);
     throw new DbError("UNKNOWN");
   }
   const connection = await getPool().getConnection();

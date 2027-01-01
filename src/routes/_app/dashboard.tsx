@@ -70,7 +70,7 @@ function DashboardPage() {
           <div className="flex flex-wrap gap-2">
             <Link
               to="/courses"
-              className="rounded-xl bg-amber-500 hover:bg-amber-600 text-white inline-flex min-h-11 items-center px-4 text-sm font-semibold transition"
+              className="rounded-xl bg-amber-500 hover:bg-amber-400 text-academy-navy inline-flex min-h-11 items-center px-4 text-sm font-bold transition"
             >
               Open Courses
             </Link>
@@ -311,7 +311,7 @@ function DashboardPage() {
                         <Link
                           to="/batches"
                           search={{ pay: enr.batchId }}
-                          className="inline-flex min-h-9 items-center rounded-lg bg-amber-500 px-3 text-xs font-bold text-white hover:bg-amber-600"
+                          className="inline-flex min-h-9 items-center rounded-lg bg-amber-500 px-3 text-xs font-bold text-academy-navy hover:bg-amber-400"
                         >
                           {enr.status === "rejected" ? "Submit Payment Again" : "Submit Fee Payment"}
                         </Link>

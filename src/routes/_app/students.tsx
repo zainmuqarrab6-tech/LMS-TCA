@@ -4,19 +4,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock, GraduationCap, MessageSquare, Pencil, Receipt, UserPlus } from "lucide-react";
 import { AccountDialog } from "@/components/AccountDialog";
 import { OfficialReceiptModal } from "@/components/FeeReceiptView";
-import { Field, ListState, Modal, PageTitle, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
+import { ReviewEnrollmentDialog } from "@/components/ReviewEnrollmentDialog";
+import { Field, ListState, Modal, PageTitle, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
   addStudentFn,
   getBatchEnrollmentsAdminFn,
   getBatchesFn,
   getPaymentProofFn,
   getTeacherStudentsFn,
-  reviewBatchEnrollmentFn,
 } from "@/lib/batch-fns";
 import { getClassesFn } from "@/lib/lms-fns";
 import { getDirectoryUsersFn, type DirectoryUser } from "@/lib/portal-fns";
 import { NOT_PAID, type BatchEnrollmentAdminRow } from "@/lib/types";
-import { formatCurrencyPKR, formatDatePK, formatDateTimePK, formatFeePKR, saveFile } from "@/lib/utils";
+import { formatDatePK, formatDateTimePK, formatFeePKR, saveFile } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/students")({
   beforeLoad: ({ context }) => {
@@ -287,69 +287,17 @@ function AdminStudentsView() {
         <AddDialog key={adding === "new" ? 0 : adding.id} student={adding === "new" ? null : adding} onClose={() => setAdding(null)} />
       )}
       {editing && <AccountDialog user={editing} students={students} onClose={() => setEditing(null)} />}
-      {reviewing && <ReviewEnrollmentModal request={reviewing} onClose={() => setReviewing(null)} />}
+      {reviewing && (
+        <ReviewEnrollmentDialog
+          request={reviewing}
+          onClose={() => setReviewing(null)}
+          onIssuedReceipt={(id) => setReceiptId(id)}
+        />
+      )}
       {receiptId !== null && (
         <OfficialReceiptModal enrollmentId={receiptId} isAdmin onClose={() => setReceiptId(null)} />
       )}
     </div>
-  );
-}
-
-function ReviewEnrollmentModal({ request, onClose }: { request: BatchEnrollmentAdminRow; onClose: () => void }) {
-  const queryClient = useQueryClient();
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function decide(status: "approved" | "rejected") {
-    setBusy(true);
-    const ok = await save(
-      () => reviewBatchEnrollmentFn({ data: { enrollmentId: request.id, status, adminNote: note } }),
-      status === "approved"
-        ? "Payment confirmed! Batch is now unlocked and visible to the assigned teacher."
-        : "Payment rejected. Batch remains locked.",
-      "The decision could not be saved.",
-    );
-    await queryClient.invalidateQueries();
-    setBusy(false);
-    if (ok) onClose();
-  }
-
-  return (
-    <Modal title={`Confirm Payment: ${request.studentName}`} onClose={onClose}>
-      <div className="space-y-4">
-        {request.applicationNo && (
-          <p className="font-mono text-xs font-bold text-slate-600">Application No: {request.applicationNo}</p>
-        )}
-        {request.paymentMethod === NOT_PAID ? (
-          <p className="break-words text-sm">
-            <strong>
-              {request.className} — {request.batchTitle}
-            </strong>
-            : no online payment submitted yet. Confirm only if the office received{" "}
-            <strong>{formatFeePKR(request.feeAmount, request.feePeriod)}</strong>.
-          </p>
-        ) : (
-          <p className="break-words text-sm">
-            <strong>
-              {request.className} — {request.batchTitle}
-            </strong>
-            : {formatCurrencyPKR(request.amountPaid)} via <strong>{request.paymentMethod}</strong>, TX ID:{" "}
-            <strong className="break-all">{request.transactionId || "not provided"}</strong>.
-          </p>
-        )}
-        <Field label="Note for student (optional)">
-          <input maxLength={255} className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} />
-        </Field>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <button type="button" disabled={busy} className={dangerBtn} onClick={() => void decide("rejected")}>
-            Reject Payment
-          </button>
-          <button type="button" disabled={busy} className={primaryBtn} onClick={() => void decide("approved")}>
-            Confirm &amp; Unlock Batch
-          </button>
-        </div>
-      </div>
-    </Modal>
   );
 }
 
@@ -488,7 +436,16 @@ function AddDialog({ student, onClose }: { student: DirectoryUser | null; onClos
             batch && batch.feeAmount > 0 && !feeReceived ? "Saved. The lectures stay locked until the fee is approved." : "Student added.",
             "The student could not be added.",
           );
-          await queryClient.invalidateQueries();
+          if (ok) {
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ["directory-users"] }),
+              queryClient.invalidateQueries({ queryKey: ["batch-enrollments-admin"] }),
+              queryClient.invalidateQueries({ queryKey: ["batches"] }),
+              queryClient.invalidateQueries({ queryKey: ["classes"] }),
+              queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+              queryClient.invalidateQueries({ queryKey: ["teacher-students"] }),
+            ]);
+          }
           setBusy(false);
           if (ok) onClose();
         }}

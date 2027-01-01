@@ -225,6 +225,7 @@ export function ProtectedVideoPlayer({
   }, [youtubeId]);
 
   // Poll playback progress while playing & auto-complete at >= 95% watched
+  const isSeekingRef = useRef(false);
   useEffect(() => {
     if (status !== "playing") return;
     const id = window.setInterval(() => {
@@ -232,7 +233,7 @@ export function ProtectedVideoPlayer({
       if (!p) return;
       const t = p.getCurrentTime?.() ?? 0;
       const d = p.getDuration?.() ?? 0;
-      setCurrentTime(t);
+      if (!isSeekingRef.current) setCurrentTime(t);
       if (d > 0) {
         setDuration(d);
         if (t / d >= 0.95 && !completedOnceRef.current) {
@@ -257,10 +258,14 @@ export function ProtectedVideoPlayer({
     }
   }
 
-  function handleSeek(e: React.ChangeEvent<HTMLInputElement>) {
+  function handleSeekChange(e: React.ChangeEvent<HTMLInputElement>) {
+    setCurrentTime(Number(e.target.value));
+  }
+
+  function commitSeek(val: number) {
+    isSeekingRef.current = false;
     const p = playerRef.current;
     if (!p || !ready) return;
-    const val = Number(e.target.value);
     p.seekTo(val, true);
     setCurrentTime(val);
   }
@@ -331,7 +336,7 @@ export function ProtectedVideoPlayer({
             onClick={togglePlay}
             onContextMenu={(e) => e.preventDefault()}
             aria-label={status === "playing" ? "Pause lecture" : "Play lecture"}
-            className="absolute inset-0 z-10 cursor-pointer bg-transparent border-0 outline-none"
+            className="absolute inset-0 z-10 cursor-pointer bg-transparent border-0 outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-inset"
           />
         )}
 
@@ -341,10 +346,10 @@ export function ProtectedVideoPlayer({
             type="button"
             onClick={togglePlay}
             onContextMenu={(e) => e.preventDefault()}
-            className="absolute inset-0 z-20 bg-gradient-to-br from-[#07172c] via-[#0b2545] to-[#133e87] flex flex-col items-center justify-center gap-2 sm:gap-4 text-white p-3 sm:p-6 cursor-pointer"
+            className="absolute inset-0 z-20 bg-gradient-to-br from-[#07172c] via-[#0b2545] to-[#133e87] flex flex-col items-center justify-center gap-2 sm:gap-4 text-white p-3 sm:p-6 cursor-pointer focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-inset"
           >
-            <div className="size-14 sm:size-18 rounded-full bg-amber-500 hover:bg-amber-400 text-white shadow-2xl flex items-center justify-center transition transform hover:scale-105">
-              <Play className="w-8 h-8 ml-1 fill-white" />
+            <div className="size-14 sm:size-18 rounded-full bg-amber-500 hover:bg-amber-400 text-academy-navy shadow-2xl flex items-center justify-center transition transform hover:scale-105">
+              <Play className="w-8 h-8 ml-1 fill-academy-navy" />
             </div>
             <div className="text-center max-w-md space-y-1">
               <p className="text-[11px] uppercase tracking-[0.2em] text-amber-300 font-bold">
@@ -375,7 +380,7 @@ export function ProtectedVideoPlayer({
             <button
               type="button"
               onClick={togglePlay}
-              className="mt-1 inline-flex min-h-11 items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-5 py-2.5 text-xs font-semibold cursor-pointer"
+              className="mt-1 inline-flex min-h-11 items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-academy-navy px-5 py-2.5 text-xs font-bold cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" /> Rewatch Lecture
             </button>
@@ -412,7 +417,15 @@ export function ProtectedVideoPlayer({
           min={0}
           max={duration > 0 ? duration : 100}
           value={Math.min(currentTime, duration > 0 ? duration : 100)}
-          onChange={handleSeek}
+          onPointerDown={() => {
+            isSeekingRef.current = true;
+          }}
+          onChange={handleSeekChange}
+          onPointerUp={(e) => commitSeek(Number(e.currentTarget.value))}
+          onKeyUp={(e) => commitSeek(Number(e.currentTarget.value))}
+          onBlur={(e) => {
+            if (isSeekingRef.current) commitSeek(Number(e.currentTarget.value));
+          }}
           disabled={!ready || duration <= 0}
           className="order-first h-6 w-full min-w-0 accent-amber-500 sm:order-none sm:w-auto sm:flex-1 cursor-pointer"
           aria-label="Seek lecture"

@@ -1,0 +1,153 @@
+import type mysql from "mysql2/promise";
+import { log } from "./logger";
+
+async function hasIndex(conn: mysql.PoolConnection, table: string, indexName: string): Promise<boolean> {
+  const [rows] = await conn.query<mysql.RowDataPacket[]>(
+    `SELECT 1 FROM information_schema.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+    [table, indexName],
+  );
+  return rows.length > 0;
+}
+
+async function hasForeignKey(conn: mysql.PoolConnection, table: string, fkName: string): Promise<boolean> {
+  const [rows] = await conn.query<mysql.RowDataPacket[]>(
+    `SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? AND CONSTRAINT_TYPE = 'FOREIGN KEY' LIMIT 1`,
+    [table, fkName],
+  );
+  return rows.length > 0;
+}
+
+async function isApplied(conn: mysql.PoolConnection, name: string): Promise<boolean> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    "SELECT 1 FROM app_migrations WHERE name = ? LIMIT 1",
+    [name],
+  );
+  return rows.length > 0;
+}
+
+async function markApplied(conn: mysql.PoolConnection, name: string): Promise<void> {
+  await conn.execute("INSERT IGNORE INTO app_migrations (name) VALUES (?)", [name]);
+}
+
+async function deduplicateColumn(
+  conn: mysql.PoolConnection,
+  table: string,
+  col: string,
+  prefix: string,
+): Promise<void> {
+  const [dups] = await conn.query<mysql.RowDataPacket[]>(
+    `SELECT ${col} AS val, COUNT(*) AS cnt FROM ${table} WHERE ${col} IS NOT NULL GROUP BY ${col} HAVING cnt > 1`,
+  );
+  for (const d of dups) {
+    const val = String(d["val"]);
+    const [rows] = await conn.query<mysql.RowDataPacket[]>(
+      `SELECT id FROM ${table} WHERE ${col} = ? ORDER BY id ASC`,
+      [val],
+    );
+    // Keep the earliest row; renumber subsequent duplicates from their unique primary key id
+    for (let i = 1; i < rows.length; i += 1) {
+      const id = Number(rows[i]!["id"]);
+      await conn.execute(
+        `UPDATE ${table} SET ${col} = CONCAT(?, '-', YEAR(COALESCE(created_at, NOW())), '-', LPAD(id, 4, '0')) WHERE id = ?`,
+        [prefix, id],
+      );
+      log("warn", "migration.dedup", `Renumbered duplicate ${table}.${col}`, { id, oldValue: val });
+    }
+  }
+}
+
+/**
+ * Applies idempotent numbered schema migrations (001–004) in order.
+ * Safe on both fresh databases and existing production databases (MySQL 8 & MariaDB 11).
+ */
+export async function applySchemaMigrations(conn: mysql.PoolConnection): Promise<void> {
+  // 001: Attendance unique key per (student_id, class_id, attendance_date)
+  if (!(await isApplied(conn, "001_attendance_unique_per_class"))) {
+    if (!(await hasIndex(conn, "attendance_records", "uq_student_class_date"))) {
+      await conn.query(
+        "ALTER TABLE attendance_records ADD UNIQUE KEY uq_student_class_date (student_id, class_id, attendance_date)",
+      );
+    }
+    if (await hasIndex(conn, "attendance_records", "uq_student_date")) {
+      await conn.query("ALTER TABLE attendance_records DROP INDEX uq_student_date");
+    }
+    await markApplied(conn, "001_attendance_unique_per_class");
+  }
+
+  // 002: Unique keys for application_no and receipt_no (dedup first if needed)
+  if (!(await isApplied(conn, "002_enrollment_unique_and_email"))) {
+    if (!(await hasIndex(conn, "batch_enrollments", "uq_be_app_no"))) {
+      await deduplicateColumn(conn, "batch_enrollments", "application_no", "TCA");
+      await conn.query("ALTER TABLE batch_enrollments ADD UNIQUE KEY uq_be_app_no (application_no)");
+    }
+    if (!(await hasIndex(conn, "batch_enrollments", "uq_be_receipt_no"))) {
+      await deduplicateColumn(conn, "batch_enrollments", "receipt_no", "TCA-RCP");
+      await conn.query("ALTER TABLE batch_enrollments ADD UNIQUE KEY uq_be_receipt_no (receipt_no)");
+    }
+    await markApplied(conn, "002_enrollment_unique_and_email");
+  }
+
+  // 003: Missing indexes and foreign keys
+  if (!(await isApplied(conn, "003_indexes_and_fks"))) {
+    const indexes: [table: string, name: string, ddl: string][] = [
+      ["batch_enrollments", "idx_be_tx_method", "ADD INDEX idx_be_tx_method (transaction_id, payment_method)"],
+      ["lessons", "idx_lessons_week", "ADD INDEX idx_lessons_week (week_id)"],
+      ["assignments", "idx_assignments_week", "ADD INDEX idx_assignments_week (week_id)"],
+      ["assignments", "idx_assignments_lesson", "ADD INDEX idx_assignments_lesson (lesson_id)"],
+      ["quizzes", "idx_quizzes_week", "ADD INDEX idx_quizzes_week (week_id)"],
+      ["live_classes", "idx_lc_batch", "ADD INDEX idx_lc_batch (batch_id)"],
+      ["course_resources", "idx_cr_subject_week", "ADD INDEX idx_cr_subject_week (subject_id, week_id)"],
+      ["certificates", "uq_cert_batch_student", "ADD UNIQUE KEY uq_cert_batch_student (batch_id, student_id)"],
+    ];
+    for (const [table, name, ddl] of indexes) {
+      if (!(await hasIndex(conn, table, name))) {
+        await conn.query(`ALTER TABLE ${table} ${ddl}`);
+      }
+    }
+
+    // Clean any dangling nullable references before adding foreign keys
+    await conn.query(
+      "UPDATE lessons SET week_id = NULL WHERE week_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM course_weeks w WHERE w.id = lessons.week_id)",
+    );
+    await conn.query(
+      "UPDATE live_classes SET batch_id = NULL WHERE batch_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.id = live_classes.batch_id)",
+    );
+    await conn.query(
+      "UPDATE announcements SET batch_id = NULL WHERE batch_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.id = announcements.batch_id)",
+    );
+    await conn.query(
+      "UPDATE doubt_threads SET lesson_id = NULL WHERE lesson_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.id = doubt_threads.lesson_id)",
+    );
+
+    const fks: [table: string, name: string, ddl: string][] = [
+      ["lessons", "fk_lessons_week", "ADD CONSTRAINT fk_lessons_week FOREIGN KEY (week_id) REFERENCES course_weeks(id) ON DELETE SET NULL"],
+      ["live_classes", "fk_lc_batch", "ADD CONSTRAINT fk_lc_batch FOREIGN KEY (batch_id) REFERENCES batches(id) ON DELETE SET NULL"],
+      ["announcements", "fk_ann_batch", "ADD CONSTRAINT fk_ann_batch FOREIGN KEY (batch_id) REFERENCES batches(id) ON DELETE SET NULL"],
+      ["doubt_threads", "fk_dt_lesson", "ADD CONSTRAINT fk_dt_lesson FOREIGN KEY (lesson_id) REFERENCES lessons(id) ON DELETE SET NULL"],
+    ];
+    for (const [table, name, ddl] of fks) {
+      if (!(await hasForeignKey(conn, table, name))) {
+        await conn.query(`ALTER TABLE ${table} ${ddl}`);
+      }
+    }
+
+    await markApplied(conn, "003_indexes_and_fks");
+  }
+
+  // 004: Binary file storage table
+  if (!(await isApplied(conn, "004_stored_files"))) {
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS stored_files (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        file_name VARCHAR(255) NOT NULL,
+        mime_type VARCHAR(120) NOT NULL,
+        size_bytes INT NOT NULL,
+        content LONGBLOB NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await markApplied(conn, "004_stored_files");
+  }
+}

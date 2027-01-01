@@ -143,20 +143,86 @@ export function errorText(err: unknown, fallback: string): string {
   if (message === "FORBIDDEN") return "You are not allowed to do this.";
   if (message === "NOT_STARTED") return "This opens when your batch starts.";
   if (message === "PAYMENT_REQUIRED") return "This opens after your batch payment is approved.";
-  if (!message || message === "SERVER_ERROR" || message.length > 160 || /fetch|network|JSON|HTTP/i.test(message)) {
+  if (message === "DB_NOT_READY") return "The server is still starting up. Please try again in a few seconds.";
+  const isTransport =
+    err instanceof TypeError ||
+    /^(Failed to fetch|NetworkError|Load failed|Unexpected token)/i.test(message);
+  if (!message || message === "SERVER_ERROR" || message.length > 160 || isTransport) {
     return fallback;
   }
   return message;
 }
 
-/** Reads a chosen file for upload. */
-export function readFile(file: File): Promise<string> {
-  if (file.size > 4 * 1024 * 1024) return Promise.reject(new Error("The file is too large. The limit is 4 MB."));
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Validates extension and size before submission. Large images can be shrunk up to 15 MB raw. */
+export function validateUploadFile(file: File, allowedExts: readonly string[]): string | null {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (!allowedExts.includes(ext)) {
+    return `File type ".${ext || "unknown"}" is not allowed. Accepted: ${allowedExts.join(", ").toUpperCase()}.`;
+  }
+  const isImage = file.type.startsWith("image/");
+  const maxRaw = isImage ? 15 * 1024 * 1024 : 4 * 1024 * 1024;
+  if (file.size > maxRaw) {
+    return isImage
+      ? `Image is too large (${formatFileSize(file.size)}). Max 15 MB before compression.`
+      : `File is too large (${formatFileSize(file.size)}). The limit is 4 MB.`;
+  }
+  return null;
+}
+
+/** Shrinks large camera photos client-side before upload so slow connections succeed quickly. */
+export async function shrinkImage(file: File, maxDim = 1600): Promise<File> {
+  if (!file.type.startsWith("image/") || file.size < 500_000 || typeof createImageBitmap !== "function") {
+    return file;
+  }
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    let blob: Blob | null = null;
+    if (typeof OffscreenCanvas !== "undefined") {
+      const c = new OffscreenCanvas(w, h);
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(bmp, 0, 0, w, h);
+        blob = await c.convertToBlob({ type: "image/jpeg", quality: 0.8 });
+      }
+    } else if (typeof document !== "undefined") {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(bmp, 0, 0, w, h);
+        blob = await new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", 0.8));
+      }
+    }
+    bmp.close?.();
+    if (!blob || blob.size >= file.size) return file;
+    const nextName = file.name.replace(/\.[^.]+$/, ".jpg");
+    return new File([blob], nextName === file.name ? `${file.name}.jpg` : nextName, { type: "image/jpeg" });
+  } catch {
+    return file;
+  }
+}
+
+/** Reads a chosen file for upload, shrinking large images automatically. */
+export async function readFile(file: File): Promise<string> {
+  const ready = await shrinkImage(file);
+  if (ready.size > 4 * 1024 * 1024) {
+    throw new Error(`The file is too large (${formatFileSize(ready.size)}). The limit is 4 MB.`);
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error("The file could not be read."));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(ready);
   });
 }
 

@@ -1,6 +1,11 @@
 import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server";
 import type { Register } from "@tanstack/react-router";
+import { warmDatabase } from "./lib/server/db";
 import { handlePublicApi } from "./lib/server/public-api";
+
+if (process.env["NODE_ENV"] !== "test") {
+  warmDatabase();
+}
 
 const fetchHandler = createStartHandler({
   handler: defaultStreamHandler,

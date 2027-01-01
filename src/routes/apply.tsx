@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -15,7 +15,17 @@ import {
   type PublicBatch,
 } from "@/lib/batch-fns";
 import { COURSE_TYPES } from "@/lib/types";
-import { cn, formatDatePK, formatDateTimePK, formatFeePKR, readFile } from "@/lib/utils";
+import {
+  cn,
+  formatDatePK,
+  formatDateTimePK,
+  formatFeePKR,
+  formatFileSize,
+  readFile,
+  validateUploadFile,
+} from "@/lib/utils";
+
+const ALLOWED_PROOF_EXTS = ["pdf", "jpg", "jpeg", "png", "webp", "gif", "heic"] as const;
 
 export const Route = createFileRoute("/apply")({
   head: () => ({ meta: [{ title: "Apply & Enroll: The Century Academy LMS" }] }),
@@ -52,8 +62,18 @@ function ApplyPage() {
   const currentUser = useQuery({ queryKey: ["current-user"], queryFn: () => getCurrentUserFn() });
   const isLoggedInStudent = currentUser.data?.role === "student";
 
+  const topRef = useRef<HTMLHeadingElement>(null);
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [proofError, setProofError] = useState<string | null>(null);
   const [streamFilter, setStreamFilter] = useState<string>("All");
+  const go = (n: 1 | 2 | 3) => {
+    setStep(n);
+    requestAnimationFrame(() => {
+      topRef.current?.scrollIntoView({ block: "start" });
+      topRef.current?.focus();
+    });
+  };
   const [form, setForm] = useState({
     batchId: 0,
     name: "",
@@ -130,27 +150,45 @@ function ApplyPage() {
     }
   }, [paymentInfo.data?.paymentSettings, form.paymentMethod]);
 
+  function clearErr(key: string) {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function focusField(id: string) {
+    requestAnimationFrame(() => document.getElementById(id)?.focus());
+  }
+
   function canAdvanceStep1() {
     if (!chosenBatch) {
-      toast.error("Please select a batch to continue.");
+      setFieldErrors({ batchId: "Please select a batch to continue." });
+      toast.error("Please select a batch to continue.", { duration: 8000 });
       return false;
     }
+    clearErr("batchId");
     return true;
   }
 
   function canAdvanceStep2() {
+    const errs: Record<string, string> = {};
     if (!isLoggedInStudent) {
-      if (!form.name.trim()) {
-        toast.error("Please enter your full name.");
-        return false;
-      }
+      if (!form.name.trim()) errs["name"] = "Please enter your full name.";
       if (!form.phone.trim() || form.phone.replace(/\D/g, "").length < 10) {
-        toast.error("Please enter a valid 10+ digit mobile / WhatsApp number.");
-        return false;
+        errs["phone"] = "Please enter a valid 10+ digit mobile / WhatsApp number.";
       }
     }
     if (form.cnic.trim() && form.cnic.replace(/\D/g, "").length !== 13) {
-      toast.error("CNIC / B-Form must be 13 digits (e.g. 33100-1234567-1).");
+      errs["cnic"] = "CNIC / B-Form must be 13 digits (e.g. 33100-1234567-1).";
+    }
+    setFieldErrors(errs);
+    const first = Object.keys(errs)[0];
+    if (first) {
+      toast.error(errs[first]!, { duration: 8000 });
+      focusField(`apply-${first}`);
       return false;
     }
     return true;
@@ -158,16 +196,41 @@ function ApplyPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!chosenBatch) {
-      toast.error("Please choose a batch.");
+    if (step === 1) {
+      if (canAdvanceStep1()) go(2);
       return;
     }
-    if (!isLoggedInStudent && form.password !== form.confirmPassword) {
-      toast.error("Password and confirm password do not match.");
+    if (step === 2) {
+      if (canAdvanceStep2()) go(3);
       return;
+    }
+    if (!chosenBatch) {
+      toast.error("Please choose a batch.", { duration: 8000 });
+      return;
+    }
+    const errs: Record<string, string> = {};
+    if (!isLoggedInStudent) {
+      if (!form.email.trim()) errs["email"] = "Please enter your email address.";
+      if (form.password.length < 8) errs["password"] = "Password must be at least 8 characters.";
+      if (form.password !== form.confirmPassword) {
+        errs["confirmPassword"] = "Password and confirm password do not match.";
+      }
+    }
+    if (mustPay && form.payNow && !form.transactionId.trim()) {
+      errs["transactionId"] = "Please enter the payment transaction ID.";
     }
     if (!form.declared) {
-      toast.error("Please accept the enrollment declaration.");
+      errs["declared"] = "Please accept the enrollment declaration.";
+    }
+    setFieldErrors(errs);
+    const first = Object.keys(errs)[0];
+    if (first) {
+      toast.error(errs[first]!, { duration: 8000 });
+      focusField(`apply-${first}`);
+      return;
+    }
+    if (proofError) {
+      toast.error(proofError, { duration: 8000 });
       return;
     }
 
@@ -258,7 +321,11 @@ function ApplyPage() {
               className="size-14 shrink-0 rounded-xl bg-white object-contain p-1.5 shadow"
             />
             <div className="min-w-0">
-              <h1 className="font-display text-xl font-bold text-academy-navy sm:text-2xl">
+              <h1
+                ref={topRef}
+                tabIndex={-1}
+                className="font-display text-xl font-bold text-academy-navy outline-none sm:text-2xl"
+              >
                 {isLoggedInStudent ? "Enroll in Another Batch" : "Apply & Enroll Online"}
               </h1>
               <p className="text-sm text-muted-foreground">The Century Academy LMS — Digital Enrollment Portal</p>
@@ -290,8 +357,9 @@ function ApplyPage() {
             <button
               key={s.n}
               type="button"
+              aria-current={step === s.n ? "step" : undefined}
               onClick={() => {
-                if (s.n < step) setStep(s.n);
+                if (s.n < step) go(s.n);
               }}
               className={cn(
                 "min-h-11 rounded-xl border px-3 text-xs font-bold transition sm:text-sm",
@@ -406,7 +474,7 @@ function ApplyPage() {
                     type="button"
                     className={primaryBtn}
                     onClick={() => {
-                      if (canAdvanceStep1()) setStep(2);
+                      if (canAdvanceStep1()) go(2);
                     }}
                   >
                     Next: Student Profile <ArrowRight className="size-4" />
@@ -454,25 +522,47 @@ function ApplyPage() {
                     <>
                       <Field label="Student Full Name *">
                         <input
+                          id="apply-name"
                           required
                           maxLength={120}
                           autoComplete="name"
+                          aria-invalid={Boolean(fieldErrors["name"])}
+                          aria-describedby={fieldErrors["name"] ? "err-name" : undefined}
                           className={inputCls}
                           value={form.name}
-                          onChange={(e) => set("name", e.target.value)}
+                          onChange={(e) => {
+                            clearErr("name");
+                            set("name", e.target.value);
+                          }}
                         />
+                        {fieldErrors["name"] && (
+                          <p id="err-name" role="alert" className="text-xs font-semibold text-rose-700">
+                            {fieldErrors["name"]}
+                          </p>
+                        )}
                       </Field>
                       <Field label="Mobile / WhatsApp Number *">
                         <input
+                          id="apply-phone"
                           required
                           type="tel"
                           maxLength={40}
                           autoComplete="tel"
                           placeholder="03XX-XXXXXXX"
+                          aria-invalid={Boolean(fieldErrors["phone"])}
+                          aria-describedby={fieldErrors["phone"] ? "err-phone" : undefined}
                           className={inputCls}
                           value={form.phone}
-                          onChange={(e) => set("phone", e.target.value)}
+                          onChange={(e) => {
+                            clearErr("phone");
+                            set("phone", e.target.value);
+                          }}
                         />
+                        {fieldErrors["phone"] && (
+                          <p id="err-phone" role="alert" className="text-xs font-semibold text-rose-700">
+                            {fieldErrors["phone"]}
+                          </p>
+                        )}
                       </Field>
                     </>
                   )}
@@ -486,12 +576,23 @@ function ApplyPage() {
                   </Field>
                   <Field label="CNIC / B-Form (13 digits)">
                     <input
+                      id="apply-cnic"
                       maxLength={15}
                       placeholder="33100-1234567-1"
+                      aria-invalid={Boolean(fieldErrors["cnic"])}
+                      aria-describedby={fieldErrors["cnic"] ? "err-cnic" : undefined}
                       className={inputCls}
                       value={form.cnic}
-                      onChange={(e) => set("cnic", formatCnic(e.target.value))}
+                      onChange={(e) => {
+                        clearErr("cnic");
+                        set("cnic", formatCnic(e.target.value));
+                      }}
                     />
+                    {fieldErrors["cnic"] && (
+                      <p id="err-cnic" role="alert" className="text-xs font-semibold text-rose-700">
+                        {fieldErrors["cnic"]}
+                      </p>
+                    )}
                   </Field>
                   <Field label="Gender">
                     <select className={inputCls} value={form.gender} onChange={(e) => set("gender", e.target.value)}>
@@ -554,14 +655,14 @@ function ApplyPage() {
                 </div>
 
                 <div className="flex flex-wrap justify-between gap-2 pt-2">
-                  <button type="button" className={plainBtn} onClick={() => setStep(1)}>
+                  <button type="button" className={plainBtn} onClick={() => go(1)}>
                     <ArrowLeft className="size-4" /> Back
                   </button>
                   <button
                     type="button"
                     className={primaryBtn}
                     onClick={() => {
-                      if (canAdvanceStep2()) setStep(3);
+                      if (canAdvanceStep2()) go(3);
                     }}
                   >
                     Next: Account &amp; Payment <ArrowRight className="size-4" />
@@ -591,38 +692,71 @@ function ApplyPage() {
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field label="Email Address (LMS Sign-in) *" className="sm:col-span-2">
                       <input
+                        id="apply-email"
                         required
                         type="email"
                         maxLength={160}
                         autoComplete="username"
+                        aria-invalid={Boolean(fieldErrors["email"])}
+                        aria-describedby={fieldErrors["email"] ? "err-email" : undefined}
                         className={inputCls}
                         value={form.email}
-                        onChange={(e) => set("email", e.target.value)}
+                        onChange={(e) => {
+                          clearErr("email");
+                          set("email", e.target.value);
+                        }}
                       />
+                      {fieldErrors["email"] && (
+                        <p id="err-email" role="alert" className="text-xs font-semibold text-rose-700">
+                          {fieldErrors["email"]}
+                        </p>
+                      )}
                     </Field>
                     <Field label="Password (min 8 characters) *">
                       <input
+                        id="apply-password"
                         required
                         type="password"
                         minLength={8}
                         maxLength={200}
                         autoComplete="new-password"
+                        aria-invalid={Boolean(fieldErrors["password"])}
+                        aria-describedby={fieldErrors["password"] ? "err-password" : undefined}
                         className={inputCls}
                         value={form.password}
-                        onChange={(e) => set("password", e.target.value)}
+                        onChange={(e) => {
+                          clearErr("password");
+                          set("password", e.target.value);
+                        }}
                       />
+                      {fieldErrors["password"] && (
+                        <p id="err-password" role="alert" className="text-xs font-semibold text-rose-700">
+                          {fieldErrors["password"]}
+                        </p>
+                      )}
                     </Field>
                     <Field label="Confirm Password *">
                       <input
+                        id="apply-confirmPassword"
                         required
                         type="password"
                         minLength={8}
                         maxLength={200}
                         autoComplete="new-password"
+                        aria-invalid={Boolean(fieldErrors["confirmPassword"])}
+                        aria-describedby={fieldErrors["confirmPassword"] ? "err-confirmPassword" : undefined}
                         className={inputCls}
                         value={form.confirmPassword}
-                        onChange={(e) => set("confirmPassword", e.target.value)}
+                        onChange={(e) => {
+                          clearErr("confirmPassword");
+                          set("confirmPassword", e.target.value);
+                        }}
                       />
+                      {fieldErrors["confirmPassword"] && (
+                        <p id="err-confirmPassword" role="alert" className="text-xs font-semibold text-rose-700">
+                          {fieldErrors["confirmPassword"]}
+                        </p>
+                      )}
                     </Field>
                   </div>
                 )}
@@ -670,18 +804,44 @@ function ApplyPage() {
                             />
                           </Field>
                         </div>
-                        <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-white px-4 py-2 text-sm font-semibold text-academy-navy">
-                          <Upload className="size-4 shrink-0 text-academy-blue" />
-                          <span className="min-w-0 break-all">
-                            {proof?.name ?? "Upload payment receipt or screenshot (max 4 MB)"}
-                          </span>
-                          <input
-                            type="file"
-                            accept="image/*,.pdf"
-                            className="sr-only"
-                            onChange={(e) => setProof(e.target.files?.[0] ?? null)}
-                          />
-                        </label>
+                        <div className="space-y-1.5">
+                          <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-white px-4 py-2 text-sm font-semibold text-academy-navy">
+                            <Upload className="size-4 shrink-0 text-academy-blue" />
+                            <span className="min-w-0 break-all">
+                              {proof
+                                ? `${proof.name} (${formatFileSize(proof.size)})`
+                                : "Upload payment receipt or screenshot (max 4 MB; photos auto-compressed)"}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*,.pdf"
+                              className="sr-only"
+                              aria-invalid={Boolean(proofError)}
+                              onChange={(e) => {
+                                const picked = e.target.files?.[0] ?? null;
+                                if (!picked) {
+                                  setProof(null);
+                                  setProofError(null);
+                                  return;
+                                }
+                                const err = validateUploadFile(picked, ALLOWED_PROOF_EXTS);
+                                if (err) {
+                                  setProof(null);
+                                  setProofError(err);
+                                  e.target.value = "";
+                                  return;
+                                }
+                                setProofError(null);
+                                setProof(picked);
+                              }}
+                            />
+                          </label>
+                          {proofError && (
+                            <p role="alert" className="text-xs font-semibold text-rose-700">
+                              {proofError}
+                            </p>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -713,7 +873,7 @@ function ApplyPage() {
                 </div>
 
                 <div className="flex flex-wrap justify-between gap-2 pt-2">
-                  <button type="button" className={plainBtn} onClick={() => setStep(2)}>
+                  <button type="button" className={plainBtn} onClick={() => go(2)}>
                     <ArrowLeft className="size-4" /> Back
                   </button>
                   <button type="submit" disabled={busy || !ready} className={primaryBtn}>

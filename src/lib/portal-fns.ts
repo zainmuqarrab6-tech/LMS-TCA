@@ -126,7 +126,7 @@ export const markAttendanceFn = createServerFn({ method: "POST" })
         await dbExec(
           `INSERT INTO attendance_records (student_id, class_id, attendance_date, status, marked_by)
            VALUES (?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), status = VALUES(status), marked_by = VALUES(marked_by)`,
+           ON DUPLICATE KEY UPDATE status = VALUES(status), marked_by = VALUES(marked_by)`,
           [e.studentId, classId, date, e.status, user.id],
           tx,
         );

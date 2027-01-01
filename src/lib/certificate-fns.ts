@@ -4,7 +4,7 @@ import type { CertificateCandidateRow } from "./types";
 import { ownStudentIds } from "./server/access";
 import { requireRole } from "./server/auth";
 import { buildCompletionCandidates, defaultInstructorForCourse, nextCertificateNo } from "./server/certificates";
-import { dbExec, dbQuery } from "./server/db";
+import { dbExec, dbQuery, transaction } from "./server/db";
 
 /** Admin view: all payment-confirmed students, their completion criteria, and issued/revoked certificates. */
 export const getCertificatesAdminFn = createServerFn({ method: "GET" }).handler(
@@ -75,54 +75,76 @@ export const issueCertificateFn = createServerFn({ method: "POST" })
       input.optionalText(data.instructorName, "Instructor name", 120) ||
       defaultInstructorForCourse(enr.course_stream, enr.assigned_teacher_name);
 
-    const [dup] = await dbQuery<{ id: number }>(
-      `SELECT id FROM certificates
-       WHERE UPPER(certificate_no) = ? AND NOT (batch_id = ? AND student_id = ?)
-       LIMIT 1`,
-      [certificateNo, batchId, studentId],
-    );
-    if (dup) {
-      throw new Error("This certificate number is already assigned to another student.");
-    }
-
     try {
-      await dbExec(
-        `INSERT INTO certificates (
-           certificate_no, enrollment_id, student_id, class_id, batch_id,
-           student_name, course_name, instructor_name, start_date, end_date, duration_label,
-           issue_date, issued_by, status, remarks
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)
-         ON DUPLICATE KEY UPDATE
-           certificate_no = VALUES(certificate_no),
-           enrollment_id = VALUES(enrollment_id),
-           class_id = VALUES(class_id),
-           student_name = VALUES(student_name),
-           course_name = VALUES(course_name),
-           instructor_name = VALUES(instructor_name),
-           start_date = VALUES(start_date),
-           end_date = VALUES(end_date),
-           duration_label = VALUES(duration_label),
-           issue_date = VALUES(issue_date),
-           issued_by = VALUES(issued_by),
-           status = 'issued',
-           remarks = VALUES(remarks)`,
-        [
-          certificateNo,
-          enrollmentId ?? enr.id,
-          studentId,
-          enr.class_id,
-          batchId,
-          studentName,
-          courseName,
-          instructorName,
-          startDate,
-          endDate,
-          durationLabel,
-          issueDate,
-          admin.id,
-          remarks,
-        ],
-      );
+      await transaction(async (tx) => {
+        const [dup] = await dbQuery<{ id: number }>(
+          `SELECT id FROM certificates
+           WHERE UPPER(certificate_no) = ? AND NOT (batch_id = ? AND student_id = ?)
+           LIMIT 1`,
+          [certificateNo, batchId, studentId],
+          tx,
+        );
+        if (dup) {
+          throw new Error("This certificate number is already assigned to another student.");
+        }
+
+        const [existing] = await dbQuery<{ id: number }>(
+          "SELECT id FROM certificates WHERE batch_id = ? AND student_id = ? LIMIT 1 FOR UPDATE",
+          [batchId, studentId],
+          tx,
+        );
+        if (existing) {
+          await dbExec(
+            `UPDATE certificates
+             SET certificate_no = ?, enrollment_id = ?, class_id = ?,
+                 student_name = ?, course_name = ?, instructor_name = ?,
+                 start_date = ?, end_date = ?, duration_label = ?,
+                 issue_date = ?, issued_by = ?, status = 'issued', remarks = ?
+             WHERE id = ?`,
+            [
+              certificateNo,
+              enrollmentId ?? enr.id,
+              enr.class_id,
+              studentName,
+              courseName,
+              instructorName,
+              startDate,
+              endDate,
+              durationLabel,
+              issueDate,
+              admin.id,
+              remarks,
+              existing.id,
+            ],
+            tx,
+          );
+        } else {
+          await dbExec(
+            `INSERT INTO certificates (
+               certificate_no, enrollment_id, student_id, class_id, batch_id,
+               student_name, course_name, instructor_name, start_date, end_date, duration_label,
+               issue_date, issued_by, status, remarks
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)`,
+            [
+              certificateNo,
+              enrollmentId ?? enr.id,
+              studentId,
+              enr.class_id,
+              batchId,
+              studentName,
+              courseName,
+              instructorName,
+              startDate,
+              endDate,
+              durationLabel,
+              issueDate,
+              admin.id,
+              remarks,
+            ],
+            tx,
+          );
+        }
+      });
     } catch (err) {
       if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
         throw new Error("This certificate number is already assigned to another student.");

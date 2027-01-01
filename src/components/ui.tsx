@@ -92,7 +92,7 @@ export async function save(work: () => Promise<unknown>, done: string | null, fa
     if (done) toast.success(done);
     return true;
   } catch (err) {
-    toast.error(errorText(err, failed));
+    toast.error(errorText(err, failed), { duration: 8000 });
     if (err instanceof Error && err.message === "UNAUTHORIZED") window.location.assign("/login");
     return false;
   }

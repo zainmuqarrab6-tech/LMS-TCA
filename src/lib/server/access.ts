@@ -115,6 +115,11 @@ export async function ownStudentIds(user: SessionUser): Promise<number[] | null>
   return user.role === "student" ? [user.id] : getLinkedStudentIds(user.id);
 }
 
+export interface ScopeContext {
+  studentIds?: number[] | null;
+  access?: ClassAccess | null;
+}
+
 /**
  * SQL condition for rows of a subject (alias "s") that this person may see. `own` lists columns
  * with the teacher who made the row, so a teacher keeps seeing their own work.
@@ -122,6 +127,7 @@ export async function ownStudentIds(user: SessionUser): Promise<number[] | null>
 export async function subjectScope(
   user: SessionUser,
   own?: string,
+  ctx?: ScopeContext,
 ): Promise<{ where: string; params: number[] }> {
   if (user.role === "admin") return { where: "1 = 1", params: [] };
   if (user.role === "teacher") {
@@ -129,7 +135,8 @@ export async function subjectScope(
       ? { where: `(s.teacher_id = ? OR ${own} = ?)`, params: [user.id, user.id] }
       : { where: "s.teacher_id = ?", params: [user.id] };
   }
-  const { open } = await studentClasses((await ownStudentIds(user)) ?? []);
+  const studentIds = ctx?.studentIds !== undefined ? (ctx.studentIds ?? []) : ((await ownStudentIds(user)) ?? []);
+  const { open } = ctx?.access ?? (await studentClasses(studentIds));
   return open.length > 0
     ? { where: `s.class_id IN (${marks(open)})`, params: open }
     : { where: "1 = 0", params: [] };
@@ -145,10 +152,11 @@ export const JOIN_LINK = `IF(NOW() BETWEEN DATE_SUB(lc.scheduled_at, INTERVAL 15
  */
 export async function liveClassScope(
   user: SessionUser,
+  ctx?: ScopeContext,
 ): Promise<{ where: string; params: (number | string)[]; staff: boolean }> {
-  const studentIds = await ownStudentIds(user);
-  if (!studentIds) return { ...(await subjectScope(user, "lc.teacher_id")), staff: true };
-  const { open, opensAt } = await studentClasses(studentIds);
+  const studentIds = ctx?.studentIds !== undefined ? ctx.studentIds : await ownStudentIds(user);
+  if (!studentIds) return { ...(await subjectScope(user, "lc.teacher_id", ctx)), staff: true };
+  const { open, opensAt } = ctx?.access ?? (await studentClasses(studentIds));
   // Classes held before the batch starts belong to the batches before it
   const waiting = [...opensAt];
   const of = [

@@ -1,25 +1,38 @@
 import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Lock, Pencil, Plus, Receipt, Upload } from "lucide-react";
+import { CheckCircle2, Clock, Lock, Mail, Pencil, Plus, Receipt, RotateCcw, Upload } from "lucide-react";
+import { toast } from "sonner";
+import { BatchFormDialog } from "@/components/BatchFormDialog";
 import { OfficialReceiptModal } from "@/components/FeeReceiptView";
 import { PaymentAccountsCard, enabledPaymentMethods } from "@/components/PaymentAccountsCard";
-import { SessionDates } from "@/components/SessionDates";
-import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
+import { ReviewEnrollmentDialog } from "@/components/ReviewEnrollmentDialog";
+import { Field, ListState, Modal, PageTitle, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
 import {
   getBatchEnrollmentsAdminFn,
   getBatchesFn,
   getPaymentProofFn,
   getPaymentSettingsFn,
   requestBatchEnrollmentFn,
-  reviewBatchEnrollmentFn,
-  saveBatchFn,
+  resendReceiptEmailFn,
+  reverseBatchEnrollmentFn,
   setBatchStatusFn,
 } from "@/lib/batch-fns";
-import { getClassesFn } from "@/lib/lms-fns";
-import { addDaysPK, formatCurrencyPKR, formatDatePK, formatDateTimePK, formatFeePKR, readFile, saveFile, sessionEnd, todayPK } from "@/lib/utils";
+import {
+  formatCurrencyPKR,
+  formatDatePK,
+  formatDateTimePK,
+  formatFeePKR,
+  formatFileSize,
+  readFile,
+  saveFile,
+  sessionEnd,
+  validateUploadFile,
+} from "@/lib/utils";
 import { NOT_PAID } from "@/lib/types";
-import type { BatchEnrollmentAdminRow, BatchItem, CourseLaunchStatus } from "@/lib/types";
+import type { BatchEnrollmentAdminRow, BatchItem } from "@/lib/types";
+
+const ALLOWED_PROOF_EXTS = ["pdf", "jpg", "jpeg", "png", "webp", "gif", "heic"] as const;
 
 export const Route = createFileRoute("/_app/batches")({
   // ?pay=5 opens the payment form of batch 5: straight after applying
@@ -36,6 +49,7 @@ function BatchesPage() {
   const [editing, setEditing] = useState<BatchItem | "new" | null>(null);
   const [paying, setPaying] = useState<BatchItem | null>(null);
   const [receiptEnrollmentId, setReceiptEnrollmentId] = useState<number | null>(null);
+  const [statusBusyId, setStatusBusyId] = useState<number | null>(null);
   const batches = useQuery({ queryKey: ["batches"], queryFn: () => getBatchesFn() });
 
   const { pay } = Route.useSearch();
@@ -69,9 +83,10 @@ function BatchesPage() {
         )}
       </PageTitle>
       {editing && (
-        <BatchForm
+        <BatchFormDialog
           key={editing === "new" ? "new" : editing.id}
           batch={editing === "new" ? null : editing}
+          asModal={false}
           onClose={() => setEditing(null)}
         />
       )}
@@ -185,8 +200,9 @@ function BatchesPage() {
                           <button
                             key={st}
                             type="button"
-                            disabled={active}
+                            disabled={active || statusBusyId === b.id}
                             onClick={async () => {
+                              setStatusBusyId(b.id);
                               await save(
                                 () => setBatchStatusFn({ data: { batchId: b.id, status: st } }),
                                 st === "open_now"
@@ -196,7 +212,13 @@ function BatchesPage() {
                                     : "Batch marked Coming Soon (closed).",
                                 "The batch status could not be changed.",
                               );
-                              await queryClient.invalidateQueries();
+                              await Promise.all([
+                                queryClient.invalidateQueries({ queryKey: ["batches"] }),
+                                queryClient.invalidateQueries({ queryKey: ["classes"] }),
+                                queryClient.invalidateQueries({ queryKey: ["open-batches"] }),
+                                queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+                              ]);
+                              setStatusBusyId(null);
                             }}
                             className={`min-h-8 cursor-pointer rounded-lg border px-1.5 text-[11px] font-bold transition disabled:cursor-default ${
                               active
@@ -204,7 +226,7 @@ function BatchesPage() {
                                   ? "border-emerald-600 bg-emerald-600 text-white"
                                   : st === "enrollment_open"
                                     ? "border-academy-royal bg-academy-royal text-white"
-                                    : "border-amber-500 bg-amber-500 text-white"
+                                    : "border-amber-500 bg-amber-500 text-academy-navy"
                                 : "border-border bg-white text-slate-600 hover:bg-slate-50"
                             }`}
                           >
@@ -335,6 +357,7 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
   }, [allowedMethods, method]);
   const [reference, setReference] = useState("");
   const [proof, setProof] = useState<File | null>(null);
+  const [proofError, setProofError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return (
     <Modal title={`Fee Payment: ${batch.title}`} onClose={onClose}>
@@ -342,6 +365,7 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
         className="space-y-4"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (proofError) return;
           setBusy(true);
           const ok = await save(
             async () =>
@@ -359,7 +383,13 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
               : `Payment details sent! After confirmation, lectures unlock on ${startText(batch)}.`,
             "Your payment details could not be sent.",
           );
-          await queryClient.invalidateQueries();
+          if (ok) {
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ["batches"] }),
+              queryClient.invalidateQueries({ queryKey: ["batch-enrollments-admin"] }),
+              queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+            ]);
+          }
           setBusy(false);
           if (ok) onClose();
         }}
@@ -387,12 +417,45 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
         <Field label="Transaction ID / Reference Number">
           <input required maxLength={120} className={inputCls} value={reference} onChange={(e) => setReference(e.target.value)} />
         </Field>
-        <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-slate-50 px-4 py-2 text-sm font-semibold text-academy-navy focus-within:border-academy-royal">
-          <Upload className="size-4 shrink-0 text-academy-blue" />
-          <span className="min-w-0 break-all">{proof?.name ?? "Upload payment receipt or screenshot (max 4 MB)"}</span>
-          <input type="file" accept="image/*,.pdf" className="sr-only" onChange={(e) => setProof(e.target.files?.[0] ?? null)} />
-        </label>
-        <button type="submit" disabled={busy} className={`${primaryBtn} w-full`}>
+        <div className="space-y-1.5">
+          <label className="flex min-h-12 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed border-border bg-slate-50 px-4 py-2 text-sm font-semibold text-academy-navy focus-within:border-academy-royal">
+            <Upload className="size-4 shrink-0 text-academy-blue" />
+            <span className="min-w-0 break-all">
+              {proof
+                ? `${proof.name} (${formatFileSize(proof.size)})`
+                : "Upload payment receipt or screenshot (max 4 MB; photos auto-compressed)"}
+            </span>
+            <input
+              type="file"
+              accept="image/*,.pdf"
+              className="sr-only"
+              aria-invalid={Boolean(proofError)}
+              onChange={(e) => {
+                const picked = e.target.files?.[0] ?? null;
+                if (!picked) {
+                  setProof(null);
+                  setProofError(null);
+                  return;
+                }
+                const err = validateUploadFile(picked, ALLOWED_PROOF_EXTS);
+                if (err) {
+                  setProof(null);
+                  setProofError(err);
+                  e.target.value = "";
+                  return;
+                }
+                setProofError(null);
+                setProof(picked);
+              }}
+            />
+          </label>
+          {proofError && (
+            <p role="alert" className="text-xs font-semibold text-rose-700">
+              {proofError}
+            </p>
+          )}
+        </div>
+        <button type="submit" disabled={busy || Boolean(proofError)} className={`${primaryBtn} w-full`}>
           {busy ? "Sending…" : "Submit Payment for Confirmation"}
         </button>
       </form>
@@ -403,6 +466,7 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
 type RequestFilter = "all" | "pending_verification" | "not_paid" | "confirmed" | "rejected";
 
 export function Requests() {
+  const queryClient = useQueryClient();
   const requests = useQuery({
     queryKey: ["batch-enrollments-admin"],
     queryFn: () => getBatchEnrollmentsAdminFn(),
@@ -410,8 +474,48 @@ export function Requests() {
   });
   const [reviewing, setReviewing] = useState<BatchEnrollmentAdminRow | null>(null);
   const [receiptId, setReceiptId] = useState<number | null>(null);
+  const [actionBusyId, setActionBusyId] = useState<number | null>(null);
   const [filter, setFilter] = useState<RequestFilter>("all");
   const [search, setSearch] = useState("");
+
+  async function handleResendEmail(r: BatchEnrollmentAdminRow) {
+    setActionBusyId(r.id);
+    await save(
+      async () => {
+        const res = await resendReceiptEmailFn({ data: { enrollmentId: r.id } });
+        if (!res.emailSent) {
+          throw new Error(res.reason === "SMTP_NOT_CONFIGURED" ? "SMTP is not configured on this server." : "Email could not be sent. Check SMTP settings.");
+        }
+        await queryClient.invalidateQueries({ queryKey: ["batch-enrollments-admin"] });
+      },
+      `Receipt emailed to ${r.studentEmail}.`,
+      "Could not resend receipt email.",
+    );
+    setActionBusyId(null);
+  }
+
+  async function handleReverse(r: BatchEnrollmentAdminRow) {
+    if (!window.confirm(`Reverse approved enrollment for ${r.studentName} (${r.batchTitle})? Their access will be locked back to pending.`)) {
+      return;
+    }
+    setActionBusyId(r.id);
+    const ok = await save(
+      () => reverseBatchEnrollmentFn({ data: { enrollmentId: r.id, status: "pending" } }),
+      "Enrollment reversed to pending. Batch access is now locked.",
+      "Could not reverse enrollment.",
+    );
+    if (ok) {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["batch-enrollments-admin"] }),
+        queryClient.invalidateQueries({ queryKey: ["batches"] }),
+        queryClient.invalidateQueries({ queryKey: ["classes"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+        queryClient.invalidateQueries({ queryKey: ["teacher-students"] }),
+      ]);
+      toast.info("You can review and re-approve it anytime.");
+    }
+    setActionBusyId(null);
+  }
 
   const all = requests.data ?? [];
   const pendingCount = all.filter((r) => r.status === "pending").length;
@@ -569,9 +673,29 @@ export function Requests() {
                       {r.status === "approved" && r.paymentConfirmed ? "Payment Confirmed" : r.status}
                     </span>
                     {r.status === "approved" && r.paymentConfirmed && (
-                      <button type="button" className={plainBtn} onClick={() => setReceiptId(r.id)}>
-                        <Receipt className="size-4" /> Official Receipt
-                      </button>
+                      <>
+                        <button type="button" className={plainBtn} onClick={() => setReceiptId(r.id)}>
+                          <Receipt className="size-4" /> Official Receipt
+                        </button>
+                        {!r.receiptEmailedAt && (
+                          <button
+                            type="button"
+                            disabled={actionBusyId === r.id}
+                            className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                            onClick={() => void handleResendEmail(r)}
+                          >
+                            <Mail className="size-3.5" /> Not emailed · Resend
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={actionBusyId === r.id}
+                          className={dangerBtn}
+                          onClick={() => void handleReverse(r)}
+                        >
+                          <RotateCcw className="size-3.5" /> Reverse
+                        </button>
+                      </>
                     )}
                   </>
                 )}
@@ -581,7 +705,7 @@ export function Requests() {
         </ul>
       )}
       {reviewing && (
-        <ReviewDialog
+        <ReviewEnrollmentDialog
           request={reviewing}
           onClose={() => setReviewing(null)}
           onIssuedReceipt={(id) => setReceiptId(id)}
@@ -591,263 +715,5 @@ export function Requests() {
         <OfficialReceiptModal enrollmentId={receiptId} isAdmin onClose={() => setReceiptId(null)} />
       )}
     </div>
-  );
-}
-
-function ReviewDialog({
-  request,
-  onClose,
-  onIssuedReceipt,
-}: {
-  request: BatchEnrollmentAdminRow;
-  onClose: () => void;
-  onIssuedReceipt?: (enrollmentId: number) => void;
-}) {
-  const queryClient = useQueryClient();
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function decide(status: "approved" | "rejected") {
-    setBusy(true);
-    let issuedReceiptNo: string | null = null;
-    let emailSent = false;
-    const ok = await save(
-      async () => {
-        const res = await reviewBatchEnrollmentFn({ data: { enrollmentId: request.id, status, adminNote: note } });
-        issuedReceiptNo = res.receiptNo;
-        emailSent = res.emailSent;
-      },
-      null,
-      "The decision could not be saved.",
-    );
-    await queryClient.invalidateQueries();
-    setBusy(false);
-    if (ok) {
-      if (status === "approved") {
-        const { toast } = await import("sonner");
-        toast.success(
-          issuedReceiptNo
-            ? emailSent
-              ? `Payment confirmed! Official Receipt ${issuedReceiptNo} issued & emailed.`
-              : `Payment confirmed! Official Receipt ${issuedReceiptNo} issued.`
-            : "Payment confirmed! Batch is now unlocked.",
-        );
-        onClose();
-        onIssuedReceipt?.(request.id);
-      } else {
-        const { toast } = await import("sonner");
-        toast.success("Payment rejected. The batch stays locked and the student can re-submit.");
-        onClose();
-      }
-    }
-  }
-  return (
-    <Modal title={`Confirm Payment: ${request.studentName}`} onClose={onClose}>
-      <div className="space-y-4">
-        {request.applicationNo && (
-          <p className="text-xs font-mono font-bold text-slate-600">Application No: {request.applicationNo}</p>
-        )}
-        {request.paymentMethod === NOT_PAID ? (
-          <p className="break-words text-sm">
-            <strong>{request.className} — {request.batchTitle}</strong>: no online payment was submitted yet. Confirm
-            only if the campus office has received the fee of <strong>{formatFeePKR(request.feeAmount, request.feePeriod)}</strong>.
-          </p>
-        ) : (
-          <p className="break-words text-sm">
-            <strong>{request.className} — {request.batchTitle}</strong>: {formatCurrencyPKR(request.amountPaid)} via{" "}
-            <strong>{request.paymentMethod}</strong>, Transaction ID{" "}
-            <strong className="break-all">{request.transactionId || "not given"}</strong>. Verify that the money has
-            arrived before unlocking the batch.
-          </p>
-        )}
-        <Field label="Note for the student (reason if rejected, or welcome note)">
-          <input maxLength={255} className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} />
-        </Field>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <button type="button" disabled={busy} className={dangerBtn} onClick={() => void decide("rejected")}>
-            Reject Payment
-          </button>
-          <button type="button" disabled={busy} className={primaryBtn} onClick={() => void decide("approved")}>
-            Confirm Payment &amp; Unlock Batch
-          </button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-function BatchForm({ batch, onClose }: { batch: BatchItem | null; onClose: () => void }) {
-  const queryClient = useQueryClient();
-  const today = todayPK();
-  const initialStart = batch?.startDate ?? today;
-  const initialLaunchStatus: CourseLaunchStatus = batch
-    ? !batch.isActive
-      ? "coming_soon"
-      : batch.hasStarted
-        ? "open_now"
-        : "enrollment_open"
-    : "enrollment_open";
-  const [form, setForm] = useState({
-    title: batch?.title ?? "",
-    classId: batch ? String(batch.classId) : "",
-    feeAmount: batch ? String(batch.feeAmount) : "",
-    feePeriod: (batch?.feePeriod ?? "monthly") as "monthly" | "total",
-    launchStatus: initialLaunchStatus,
-    startDate: initialStart,
-    startTime: batch?.startTime ?? "16:00",
-    endDate: batch?.endDate ?? sessionEnd(initialStart, 3),
-    description: batch?.description ?? "",
-    paymentInstructions: batch?.paymentInstructions ?? "",
-  });
-  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
-    setForm((f) => ({ ...f, [key]: value }));
-  const [busy, setBusy] = useState(false);
-  const classes = useQuery({ queryKey: ["classes"], queryFn: () => getClassesFn() });
-  return (
-    <form
-      className="lms-card grid gap-4 p-4 sm:grid-cols-2"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        setBusy(true);
-        const startDate = form.launchStatus === "open_now" ? today : form.startDate;
-        const startTime = form.launchStatus === "open_now" ? "00:00" : form.startTime;
-        const endDate =
-          form.launchStatus === "open_now" && (!form.endDate || form.endDate <= today)
-            ? sessionEnd(today, 3)
-            : form.endDate;
-        const ok = await save(
-          () =>
-            saveBatchFn({
-              data: {
-                title: form.title,
-                feeAmount: Number(form.feeAmount),
-                feePeriod: form.feePeriod,
-                startDate,
-                startTime,
-                endDate,
-                description: form.description,
-                paymentInstructions: form.paymentInstructions,
-                id: batch?.id,
-                classId: Number(form.classId),
-                isActive: form.launchStatus !== "coming_soon",
-              },
-            }),
-          batch ? "Batch saved." : "Batch published.",
-          "The batch could not be saved.",
-        );
-        await queryClient.invalidateQueries();
-        setBusy(false);
-        if (ok) onClose();
-      }}
-    >
-      <Field label="Batch title">
-        <input required maxLength={160} className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} />
-      </Field>
-      <Field label="Course">
-        <select
-          required
-          disabled={!!batch}
-          className={inputCls}
-          value={form.classId}
-          onChange={(e) => {
-            // A course with exact dates gives them to its batch
-            const course = classes.data?.find((c) => String(c.id) === e.target.value);
-            setForm((f) => ({
-              ...f,
-              classId: e.target.value,
-              ...(course?.startDate && { startDate: course.startDate, endDate: course.endDate ?? "" }),
-            }));
-          }}
-        >
-          <option value="">Choose a course</option>
-          {classes.data?.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name} ({c.stream})
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Field label="Fee in rupees (0 is free)">
-        <input required type="number" min={0} className={inputCls} value={form.feeAmount} onChange={(e) => set("feeAmount", e.target.value)} />
-      </Field>
-      <Field label="Fee Billing">
-        <select
-          className={inputCls}
-          value={form.feePeriod}
-          onChange={(e) => set("feePeriod", e.target.value === "monthly" ? "monthly" : "total")}
-        >
-          <option value="monthly">Per Month</option>
-          <option value="total">Full Course</option>
-        </select>
-      </Field>
-      <Field label="Short description (optional)">
-        <input className={inputCls} value={form.description} onChange={(e) => set("description", e.target.value)} />
-      </Field>
-      <SessionDates
-        key={form.classId}
-        endRequired
-        start={form.startDate}
-        end={form.endDate}
-        onChange={(startDate, endDate) => setForm((f) => ({ ...f, startDate, endDate }))}
-      />
-      <Field label="Start time">
-        <input required type="time" className={inputCls} value={form.startTime} onChange={(e) => set("startTime", e.target.value)} />
-      </Field>
-      <Field label="Extra payment note for this batch (optional)" className="sm:col-span-2">
-        <textarea
-          rows={2}
-          placeholder="Optional batch-specific note — students automatically see your Admin Payment Accounts (JazzCash / EasyPaisa / Bank)"
-          className={areaCls}
-          value={form.paymentInstructions}
-          onChange={(e) => set("paymentInstructions", e.target.value)}
-        />
-      </Field>
-      <Field label="Batch status">
-        <select
-          className={inputCls}
-          value={form.launchStatus}
-          onChange={(e) => {
-            const next = e.target.value as CourseLaunchStatus;
-            setForm((f) => {
-              if (next === "open_now") {
-                return {
-                  ...f,
-                  launchStatus: next,
-                  startDate: today,
-                  startTime: "00:00",
-                  endDate: f.endDate && f.endDate > today ? f.endDate : sessionEnd(today, 3),
-                };
-              }
-              if (next === "enrollment_open" && f.startDate <= today) {
-                const upcoming = addDaysPK(today, 7);
-                return {
-                  ...f,
-                  launchStatus: next,
-                  startDate: upcoming,
-                  startTime: "16:00",
-                  endDate: sessionEnd(upcoming, 3),
-                };
-              }
-              return { ...f, launchStatus: next };
-            });
-          }}
-        >
-          <option value="open_now">Open Now (Live Immediately)</option>
-          <option value="enrollment_open">Enrollment Open (Scheduled Start)</option>
-          <option value="coming_soon">Coming Soon (Closed)</option>
-        </select>
-      </Field>
-      <p className="text-xs text-muted-foreground sm:col-span-2">
-        Week 1 opens at the start date and time, then one more week every 7 days. If there is a fee, the batch and all
-        its course content stay strictly locked until you confirm the payment.
-      </p>
-      <div className="flex justify-end gap-2 sm:col-span-2">
-        <button type="button" className={plainBtn} onClick={onClose}>
-          Cancel
-        </button>
-        <button type="submit" disabled={busy} className={primaryBtn}>
-          {busy ? "Saving…" : batch ? "Save" : "Publish"}
-        </button>
-      </div>
-    </form>
   );
 }

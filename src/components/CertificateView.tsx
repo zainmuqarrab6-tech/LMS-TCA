@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { formatDatePK } from "@/lib/utils";
@@ -150,6 +150,16 @@ export function CertificateView({
 }: CertificateViewProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (document.querySelector('link[data-cert-fonts="1"]')) return;
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = CERTIFICATE_FONTS_URL;
+    link.setAttribute("data-cert-fonts", "1");
+    document.head.appendChild(link);
+  }, []);
 
   const safeName = studentName.trim() || "Student Name";
   const safeCourse = courseName.trim() || "Basic Computer Course";

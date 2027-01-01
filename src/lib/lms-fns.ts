@@ -15,6 +15,7 @@ import type {
   SubjectItem,
 } from "./types";
 import { dbExec, dbQuery, marks, syncAcademyCourses, transaction } from "./server/db";
+import { readStoredFile, saveStoredFile } from "./server/files";
 import { type ClassAccess, lockedError, ownStudentIds, requireOwnSubject, studentClasses, subjectScope, taughtClassIds, weekTimes } from "./server/access";
 import { requireRole, requireUser } from "./server/auth";
 import { addDaysPK, parseVideoSource, toNotesPreviewUrl, todayPK } from "./utils";
@@ -789,7 +790,9 @@ function byItem(rows: { item_id: number; student_name: string; result: string }[
 
 export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async (): Promise<AssignmentItem[]> => {
   const user = await requireUser();
-  const scope = await subjectScope(user, "a.teacher_id");
+  const ownIds = await ownStudentIds(user);
+  const access = ownIds ? await studentClasses(ownIds) : null;
+  const scope = await subjectScope(user, "a.teacher_id", { studentIds: ownIds, access });
   const all = await dbQuery<{
     id: number;
     subject_id: number;
@@ -824,8 +827,6 @@ export const getAssignmentsFn = createServerFn({ method: "GET" }).handler(async 
     scope.params,
   );
 
-  const ownIds = await ownStudentIds(user);
-  const access = ownIds ? await studentClasses(ownIds) : null;
   const rows = access ? all.filter((a) => weekTimes(access, a.class_id, a.week_no).open) : all;
   const studentIds = ownIds ?? [];
   const mine = new Map<number, AssignmentSubmission>();
@@ -964,29 +965,36 @@ export const submitAssignmentFn = createServerFn({ method: "POST" })
     if (!link && !answer && !file) throw new Error("Please write your answer or choose a file.");
 
     // What is left empty keeps what was handed in before. Marked work is final.
-    const res = await dbExec(
-      `UPDATE assignment_submissions
-       SET submission_url = COALESCE(?, submission_url), answer_text = COALESCE(?, answer_text),
-           submission_file_name = COALESCE(?, submission_file_name),
-           submission_file_mime = COALESCE(?, submission_file_mime),
-           submission_file_data = COALESCE(?, submission_file_data), submitted_at = NOW()
-       WHERE assignment_id = ? AND student_id = ? AND status = 'submitted'`,
-      [link, answer, file?.name ?? null, file?.mime ?? null, file?.data ?? null, assignmentId, user.id],
-    );
-    if (res.affectedRows > 0) return { ok: true };
-    try {
-      await dbExec(
-        `INSERT INTO assignment_submissions
-           (assignment_id, student_id, submission_url, submission_file_name, submission_file_mime, submission_file_data, answer_text)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [assignmentId, user.id, link, file?.name ?? null, file?.mime ?? null, file?.data ?? null, answer],
+    await transaction(async (tx) => {
+      const fileId = file ? await saveStoredFile(file, tx) : null;
+      const res = await dbExec(
+        `UPDATE assignment_submissions
+         SET submission_url = COALESCE(?, submission_url), answer_text = COALESCE(?, answer_text),
+             submission_file_id = COALESCE(?, submission_file_id),
+             submission_file_name = COALESCE(?, submission_file_name),
+             submission_file_mime = COALESCE(?, submission_file_mime),
+             submission_file_data = IF(? IS NOT NULL, NULL, submission_file_data),
+             submitted_at = NOW()
+         WHERE assignment_id = ? AND student_id = ? AND status = 'submitted'`,
+        [link, answer, fileId, file?.name ?? null, file?.mime ?? null, fileId, assignmentId, user.id],
+        tx,
       );
-    } catch (err) {
-      if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
-        throw new Error("Your work is already marked, so it cannot be changed.");
+      if (res.affectedRows > 0) return;
+      try {
+        await dbExec(
+          `INSERT INTO assignment_submissions
+             (assignment_id, student_id, submission_url, submission_file_id, submission_file_name, submission_file_mime, submission_file_data, answer_text)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+          [assignmentId, user.id, link, fileId, file?.name ?? null, file?.mime ?? null, answer],
+          tx,
+        );
+      } catch (err) {
+        if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
+          throw new Error("Your work is already marked, so it cannot be changed.");
+        }
+        throw err;
       }
-      throw err;
-    }
+    });
     return { ok: true };
   });
 
@@ -1009,17 +1017,28 @@ export const getSubmissionFileFn = createServerFn({ method: "GET" })
   .validator((data: { submissionId: number }) => data)
   .handler(async ({ data }): Promise<{ name: string; data: string }> => {
     const user = await requireRole(["admin", "teacher", "student"]);
-    const [row] = await dbQuery<{ assignment_id: number; student_id: number; name: string | null; data: string | null }>(
-      `SELECT assignment_id, student_id, submission_file_name AS name, submission_file_data AS data
+    const [row] = await dbQuery<{
+      assignment_id: number;
+      student_id: number;
+      file_id: number | null;
+      name: string | null;
+      data: string | null;
+    }>(
+      `SELECT assignment_id, student_id, submission_file_id AS file_id, submission_file_name AS name, submission_file_data AS data
        FROM assignment_submissions WHERE id = ?`,
       [input.id(data.submissionId, "the file")],
     );
-    if (!row?.data) throw new Error("This file was not found.");
+    if (!row) throw new Error("This file was not found.");
     if (user.role === "student") {
       if (row.student_id !== user.id) throw new Error("FORBIDDEN");
     } else {
       await requireOwnAssignment(user, row.assignment_id);
     }
+    if (row.file_id) {
+      const stored = await readStoredFile(row.file_id);
+      if (stored) return { name: row.name || stored.name, data: stored.data };
+    }
+    if (!row.data) throw new Error("This file was not found.");
     return { name: row.name || "assignment", data: row.data };
   });
 
@@ -1058,7 +1077,9 @@ const GRACE_SECONDS = 45;
 export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): Promise<QuizItem[]> => {
   const user = await requireUser();
   const isStaff = user.role === "admin" || user.role === "teacher";
-  const scope = await subjectScope(user, "q.teacher_id");
+  const ownIds = await ownStudentIds(user);
+  const access = ownIds ? await studentClasses(ownIds) : null;
+  const scope = await subjectScope(user, "q.teacher_id", { studentIds: ownIds, access });
   const all = await dbQuery<{
     id: number;
     subject_id: number;
@@ -1090,14 +1111,12 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
     scope.params,
   );
 
-  const ownIds = await ownStudentIds(user);
-  const access = ownIds ? await studentClasses(ownIds) : null;
   const rows = access ? all.filter((q) => weekTimes(access, q.class_id, q.week_no).open) : all;
   const studentIds = ownIds ?? [];
-  const attempts =
+  const [attempts, starts] = await Promise.all([
     studentIds.length === 0
-      ? []
-      : await dbQuery<{
+      ? Promise.resolve([])
+      : dbQuery<{
           id: number;
           quiz_id: number;
           student_name: string;
@@ -1109,7 +1128,15 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
            FROM quiz_attempts qa JOIN users u ON u.id = qa.student_id
            WHERE qa.student_id IN (${marks(studentIds)})`,
           studentIds,
-        );
+        ),
+    user.role === "student"
+      ? dbQuery<{ quiz_id: number; started_at: string; used: number }>(
+          "SELECT quiz_id, started_at, TIMESTAMPDIFF(SECOND, started_at, NOW()) AS used FROM quiz_starts WHERE student_id = ?",
+          [user.id],
+        )
+      : Promise.resolve([]),
+  ]);
+  const startedMap = new Map(starts.map((s) => [s.quiz_id, s]));
   const mine = new Map(user.role === "student" ? attempts.map((a) => [a.quiz_id, a]) : []);
   const children = byItem(
     user.role === "parent"
@@ -1123,6 +1150,10 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
 
   return rows.map((r) => {
     const attempt = mine.get(r.id);
+    const start = !attempt ? startedMap.get(r.id) : undefined;
+    const secondsLeft = start
+      ? Math.max(0, Number(r.time_limit_minutes) * 60 - Number(start.used))
+      : null;
     return {
       id: r.id,
       subjectId: r.subject_id,
@@ -1138,6 +1169,8 @@ export const getQuizzesFn = createServerFn({ method: "GET" }).handler(async (): 
       isPublished: Boolean(r.is_published),
       questionCount: Number(r.question_count),
       attemptCount: Number(r.attempt_count),
+      startedAt: start?.started_at ?? null,
+      secondsLeft,
       children: children.get(r.id),
       myAttempt: attempt
         ? {
@@ -1333,11 +1366,16 @@ async function saveAttempt(quizId: number, studentId: number, answers: Record<st
   return { score, totalMarks };
 }
 
-/** Opens the quiz. The clock starts once and keeps running if the page is closed. */
+/** Opens or resumes the quiz. The clock starts once and keeps running if the page is closed. */
 export const startQuizFn = createServerFn({ method: "POST" })
-  .validator((data: { quizId: number }) => data)
+  .validator((data: { quizId: number; savedAnswers?: Record<string, Option> }) => data)
   .handler(
-    async ({ data }): Promise<{ timeOver: true } | { timeOver: false; secondsLeft: number; questions: QuizQuestion[] }> => {
+    async ({
+      data,
+    }): Promise<
+      | { timeOver: true; score: number; totalMarks: number }
+      | { timeOver: false; secondsLeft: number; questions: QuizQuestion[] }
+    > => {
       const user = await requireRole(["student"]);
       const quizId = input.id(data.quizId, "the quiz");
       const quiz = await openQuiz(user.id, quizId);
@@ -1347,9 +1385,11 @@ export const startQuizFn = createServerFn({ method: "POST" })
       ]);
       const secondsLeft = Number(quiz.time_limit_minutes) * 60 - ((await secondsUsed(quizId, user.id)) ?? 0);
       if (secondsLeft <= 0) {
-        // Nothing was handed in while there was time. The teacher can allow another try.
-        await saveAttempt(quizId, user.id, {});
-        return { timeOver: true };
+        // Save any answers recovered from the student's browser instead of forcing zero.
+        const fallbackAnswers =
+          data.savedAnswers && typeof data.savedAnswers === "object" ? data.savedAnswers : {};
+        const saved = await saveAttempt(quizId, user.id, fallbackAnswers);
+        return { timeOver: true, score: saved.score, totalMarks: saved.totalMarks };
       }
       const rows = await dbQuery<{
         id: number;

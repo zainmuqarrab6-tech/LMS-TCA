@@ -16,7 +16,8 @@ import { dbExec, dbQuery, marks, transaction } from "./server/db";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { ownStudentIds } from "./server/access";
 import { hashPassword, requireRole, requireUser, setSessionCookie } from "./server/auth";
-import { OPEN_FOR_NEW, SET_CLASS, generateApplicationNo, generateReceiptNo } from "./server/enrollment";
+import { OPEN_FOR_NEW, SET_CLASS, createEnrollment, generateReceiptNo } from "./server/enrollment";
+import { readStoredFile } from "./server/files";
 import { countOnce, tooOften } from "./server/limits";
 import { sendFeeReceiptEmail } from "./server/mailer";
 import { getPaymentSettings, savePaymentSettings } from "./server/payment-settings";
@@ -499,68 +500,18 @@ export const requestBatchEnrollmentFn = createServerFn({ method: "POST" })
     const reference = free ? null : input.text(data.transactionId, "the transaction ID", 120);
     const proof = free ? null : input.file(data.proofFileName, data.proofFileData);
 
-    if (reference) {
-      const [used] = await dbQuery(
-        `SELECT id FROM batch_enrollments WHERE transaction_id = ? AND payment_method = ?
-           AND status != 'rejected' AND NOT (batch_id = ? AND student_id = ?)`,
-        [reference, method, batchId, user.id],
-      );
-      if (used) throw new Error("This transaction ID was already used. Please check it.");
-    }
-
-    const values = [method, reference, Number(batch.fee_amount), confirmed, proof?.name ?? null, proof?.data ?? null, status];
-    await transaction(async (tx) => {
-      const appNo = await generateApplicationNo(tx);
-      // A rejected request can be sent again, and one without a payment gets it now
-      const again = await dbExec(
-        `UPDATE batch_enrollments
-         SET payment_method = ?, transaction_id = ?, amount_paid = ?, payment_confirmed = ?,
-             proof_file_name = ?, proof_file_data = ?, status = ?,
-             application_no = COALESCE(application_no, ?),
-             admin_note = NULL, reviewed_by = NULL, reviewed_at = NULL, created_at = NOW()
-         WHERE batch_id = ? AND student_id = ? AND (status = 'rejected' OR (status = 'pending' AND payment_method = ?))`,
-        [...values, appNo, batchId, user.id, NOT_PAID],
-        tx,
-      );
-      if (again.affectedRows === 0) {
-        try {
-          const ins = await dbExec(
-            `INSERT INTO batch_enrollments
-               (payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status, application_no, batch_id, student_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [...values, appNo, batchId, user.id],
-            tx,
-          );
-          if (free) {
-            await dbExec(
-              "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
-              [generateReceiptNo(ins.insertId), ins.insertId],
-              tx,
-            );
-          }
-        } catch (err) {
-          if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
-            throw new Error("You have already sent a request for this batch.");
-          }
-          throw err;
-        }
-      } else if (free) {
-        const [reRow] = await dbQuery<{ id: number }>(
-          "SELECT id FROM batch_enrollments WHERE batch_id = ? AND student_id = ? LIMIT 1",
-          [batchId, user.id],
-          tx,
-        );
-        if (reRow) {
-          await dbExec(
-            "UPDATE batch_enrollments SET receipt_no = COALESCE(receipt_no, ?), receipt_issued_at = COALESCE(receipt_issued_at, NOW()) WHERE id = ?",
-            [generateReceiptNo(reRow.id), reRow.id],
-            tx,
-          );
-        }
-      }
-      if (free) await dbExec(SET_CLASS, [batchId, user.id], tx);
-    });
-    return { status };
+    const values = {
+      batchId,
+      studentId: user.id,
+      feeAmount: Number(batch.fee_amount),
+      paymentMethod: method,
+      transactionId: reference,
+      proof,
+      allowReapply: true,
+      duplicateErrorMessage: "You have already sent a request for this batch.",
+    };
+    const res = await transaction(async (tx) => createEnrollment(tx, values));
+    return { status: res.status };
   });
 
 export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).handler(
@@ -596,6 +547,7 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       status: "pending" | "approved" | "rejected";
       receipt_no: string | null;
       receipt_issued_at: string | null;
+      receipt_emailed_at: string | null;
       admin_note: string | null;
       created_at: string;
     }>(
@@ -608,8 +560,8 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
               u.father_name, u.cnic, u.city, u.qualification, u.gender,
               be.preferred_timing, be.applicant_notes, u.roll_no,
               be.payment_method, be.transaction_id, be.amount_paid, be.payment_confirmed,
-              IF(be.proof_file_data IS NULL, NULL, COALESCE(be.proof_file_name, 'receipt')) AS proof_file_name,
-              be.status, be.receipt_no, be.receipt_issued_at, be.admin_note, be.created_at
+              IF(be.proof_file_id IS NULL AND be.proof_file_data IS NULL, NULL, COALESCE(be.proof_file_name, 'receipt')) AS proof_file_name,
+              be.status, be.receipt_no, be.receipt_issued_at, be.receipt_emailed_at, be.admin_note, be.created_at
        FROM batch_enrollments be
        JOIN batches b ON b.id = be.batch_id
        JOIN classes c ON c.id = b.class_id
@@ -646,6 +598,7 @@ export const getBatchEnrollmentsAdminFn = createServerFn({ method: "GET" }).hand
       status: r.status,
       receiptNo: r.receipt_no,
       receiptIssuedAt: r.receipt_issued_at,
+      receiptEmailedAt: r.receipt_emailed_at,
       adminNote: r.admin_note,
       createdAt: r.created_at,
     }));
@@ -656,11 +609,16 @@ export const getPaymentProofFn = createServerFn({ method: "GET" })
   .validator((data: { enrollmentId: number }) => data)
   .handler(async ({ data }): Promise<{ name: string; data: string }> => {
     await requireRole(["admin"]);
-    const [row] = await dbQuery<{ name: string | null; data: string | null }>(
-      "SELECT proof_file_name AS name, proof_file_data AS data FROM batch_enrollments WHERE id = ?",
+    const [row] = await dbQuery<{ file_id: number | null; name: string | null; data: string | null }>(
+      "SELECT proof_file_id AS file_id, proof_file_name AS name, proof_file_data AS data FROM batch_enrollments WHERE id = ?",
       [input.id(data.enrollmentId, "the receipt")],
     );
-    if (!row?.data) throw new Error("This receipt was not found.");
+    if (!row) throw new Error("This receipt was not found.");
+    if (row.file_id) {
+      const stored = await readStoredFile(row.file_id);
+      if (stored) return { name: row.name || stored.name, data: stored.data };
+    }
+    if (!row.data) throw new Error("This receipt was not found.");
     return { name: row.name || "receipt", data: row.data };
   });
 
@@ -706,11 +664,56 @@ export const reviewBatchEnrollmentFn = createServerFn({ method: "POST" })
       const receipt = await loadOfficialReceipt(enrollmentId);
       if (receipt) {
         const mail = await sendFeeReceiptEmail(receipt);
+        if (mail.sent) {
+          await dbExec("UPDATE batch_enrollments SET receipt_emailed_at = NOW() WHERE id = ?", [enrollmentId]);
+        }
         return { ok: true, receiptNo: receipt.receiptNo, emailSent: mail.sent };
       }
       return { ok: true, receiptNo: generatedReceipt, emailSent: false };
     }
     return { ok: true, receiptNo: null, emailSent: false };
+  });
+
+/** Admin reverses an approved enrollment back to pending/rejected and revokes access if no other confirmed enrollment remains. */
+export const reverseBatchEnrollmentFn = createServerFn({ method: "POST" })
+  .validator((data: { enrollmentId: number; status?: "pending" | "rejected"; adminNote?: string }) => data)
+  .handler(async ({ data }): Promise<{ ok: true }> => {
+    const admin = await requireRole(["admin"]);
+    const enrollmentId = input.id(data.enrollmentId, "the enrollment");
+    const targetStatus = data.status === "rejected" ? "rejected" : "pending";
+    const note = input.optionalText(data.adminNote, "The note", 255) || "Enrollment reversed by admin.";
+    await transaction(async (tx) => {
+      const [row] = await dbQuery<{ batch_id: number; student_id: number; class_id: number }>(
+        `SELECT be.batch_id, be.student_id, b.class_id
+         FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
+         WHERE be.id = ? LIMIT 1 FOR UPDATE`,
+        [enrollmentId],
+        tx,
+      );
+      if (!row) throw new Error("Enrollment not found.");
+      const res = await dbExec(
+        `UPDATE batch_enrollments
+         SET status = ?, payment_confirmed = 0, admin_note = ?, reviewed_by = ?, reviewed_at = NOW()
+         WHERE id = ? AND status = 'approved'`,
+        [targetStatus, note, admin.id, enrollmentId],
+        tx,
+      );
+      if (res.affectedRows === 0) throw new Error("Only approved enrollments can be reversed.");
+      const [other] = await dbQuery<{ id: number }>(
+        `SELECT be.id FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id
+         WHERE be.student_id = ? AND b.class_id = ? AND be.status = 'approved' AND be.payment_confirmed = 1
+         LIMIT 1`,
+        [row.student_id, row.class_id],
+        tx,
+      );
+      if (!other) {
+        await dbExec("UPDATE users SET class_id = NULL WHERE id = ? AND class_id = ?", [
+          row.student_id,
+          row.class_id,
+        ], tx);
+      }
+    });
+    return { ok: true };
   });
 
 /** Admin, owning student, or linked parent can fetch an Official Fee Receipt for a confirmed enrollment. */
@@ -742,6 +745,9 @@ export const resendReceiptEmailFn = createServerFn({ method: "POST" })
     const receipt = await loadOfficialReceipt(enrollmentId);
     if (!receipt) throw new Error("This payment has not been confirmed yet.");
     const mail = await sendFeeReceiptEmail(receipt);
+    if (mail.sent) {
+      await dbExec("UPDATE batch_enrollments SET receipt_emailed_at = NOW() WHERE id = ?", [enrollmentId]);
+    }
     return { ok: true, emailSent: mail.sent, reason: mail.reason };
   });
 
@@ -980,14 +986,6 @@ export const applyFn = createServerFn({ method: "POST" })
       const transactionId = paymentSubmitted ? input.text(data.transactionId, "the transaction ID", 120) : null;
       const proof = paymentSubmitted ? input.file(data.proofFileName, data.proofFileData) : null;
 
-      if (transactionId) {
-        const [used] = await dbQuery(
-          "SELECT id FROM batch_enrollments WHERE transaction_id = ? AND payment_method = ? AND status != 'rejected'",
-          [transactionId, payMethod],
-        );
-        if (used) throw new Error("This transaction ID was already used. Please check it.");
-      }
-
       const hash = hashPassword(password);
       const { userId, applicationNo } = await transaction(async (tx) => {
         let id: number;
@@ -1005,36 +1003,17 @@ export const applyFn = createServerFn({ method: "POST" })
           }
           throw err;
         }
-        const appNo = await generateApplicationNo(tx);
-        const enrIns = await dbExec(
-          `INSERT INTO batch_enrollments
-             (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            appNo,
-            batchId,
-            id,
-            preferredTiming,
-            applicantNotes,
-            payMethod,
-            transactionId,
-            paymentSubmitted ? feeAmount : 0,
-            mustPay ? 0 : 1,
-            proof?.name ?? null,
-            proof?.data ?? null,
-            mustPay ? "pending" : "approved",
-          ],
-          tx,
-        );
-        if (!mustPay) {
-          await dbExec(
-            "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
-            [generateReceiptNo(enrIns.insertId), enrIns.insertId],
-            tx,
-          );
-          await dbExec(SET_CLASS, [batchId, id], tx);
-        }
-        return { userId: id, applicationNo: appNo };
+        const enr = await createEnrollment(tx, {
+          batchId,
+          studentId: id,
+          feeAmount,
+          paymentMethod: payMethod,
+          transactionId,
+          proof,
+          preferredTiming,
+          applicantNotes,
+        });
+        return { userId: id, applicationNo: enr.applicationNo };
       });
       setSessionCookie(userId, hash);
       return { batchId, mustPay, applicationNo, paymentSubmitted };
@@ -1096,15 +1075,6 @@ export const enrollExistingStudentFn = createServerFn({ method: "POST" })
       const transactionId = paymentSubmitted ? input.text(data.transactionId, "the transaction ID", 120) : null;
       const proof = paymentSubmitted ? input.file(data.proofFileName, data.proofFileData) : null;
 
-      if (transactionId) {
-        const [used] = await dbQuery(
-          `SELECT id FROM batch_enrollments WHERE transaction_id = ? AND payment_method = ?
-             AND status != 'rejected' AND NOT (batch_id = ? AND student_id = ?)`,
-          [transactionId, payMethod, batchId, user.id],
-        );
-        if (used) throw new Error("This transaction ID was already used. Please check it.");
-      }
-
       const applicationNo = await transaction(async (tx) => {
         await dbExec(
           `UPDATE users
@@ -1115,43 +1085,18 @@ export const enrollExistingStudentFn = createServerFn({ method: "POST" })
           [fatherName, cnic, gender, city, qualification, address, user.id],
           tx,
         );
-        const appNo = await generateApplicationNo(tx);
-        try {
-          const enrIns = await dbExec(
-            `INSERT INTO batch_enrollments
-               (application_no, batch_id, student_id, preferred_timing, applicant_notes, payment_method, transaction_id, amount_paid, payment_confirmed, proof_file_name, proof_file_data, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              appNo,
-              batchId,
-              user.id,
-              preferredTiming,
-              applicantNotes,
-              payMethod,
-              transactionId,
-              paymentSubmitted ? feeAmount : 0,
-              mustPay ? 0 : 1,
-              proof?.name ?? null,
-              proof?.data ?? null,
-              mustPay ? "pending" : "approved",
-            ],
-            tx,
-          );
-          if (!mustPay) {
-            await dbExec(
-              "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
-              [generateReceiptNo(enrIns.insertId), enrIns.insertId],
-              tx,
-            );
-          }
-        } catch (err) {
-          if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
-            throw new Error("You have already enrolled in this batch. Check Batches & Payments.");
-          }
-          throw err;
-        }
-        if (!mustPay) await dbExec(SET_CLASS, [batchId, user.id], tx);
-        return appNo;
+        const enr = await createEnrollment(tx, {
+          batchId,
+          studentId: user.id,
+          feeAmount,
+          paymentMethod: payMethod,
+          transactionId,
+          proof,
+          preferredTiming,
+          applicantNotes,
+          duplicateErrorMessage: "You have already enrolled in this batch. Check Batches & Payments.",
+        });
+        return enr.applicationNo;
       });
 
       return { batchId, mustPay, applicationNo, paymentSubmitted };
@@ -1214,44 +1159,16 @@ export const addStudentFn = createServerFn({ method: "POST" })
         throw err;
       }
       if (!batchId) return { id, waits: false, enrollmentId: null as number | null, receiptNo: null as string | null };
-      const appNo = await generateApplicationNo(tx);
-      let enrollmentId = 0;
-      let receiptNo: string | null = null;
-      try {
-        const ins = await dbExec(
-          `INSERT INTO batch_enrollments
-             (application_no, batch_id, student_id, payment_method, amount_paid, payment_confirmed, status, reviewed_by, reviewed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'approved', NOW(), NULL))`,
-          [
-            appNo,
-            batchId,
-            id,
-            fee === 0 ? "Free" : waits ? NOT_PAID : "Cash at office",
-            waits ? 0 : fee,
-            waits ? 0 : 1,
-            waits ? "pending" : "approved",
-            waits ? null : admin.id,
-            waits ? "pending" : "approved",
-          ],
-          tx,
-        );
-        enrollmentId = ins.insertId;
-        if (!waits) {
-          receiptNo = generateReceiptNo(enrollmentId);
-          await dbExec(
-            "UPDATE batch_enrollments SET receipt_no = ?, receipt_issued_at = NOW() WHERE id = ?",
-            [receiptNo, enrollmentId],
-            tx,
-          );
-        }
-      } catch (err) {
-        if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
-          throw new Error("This student has already applied for this batch. See Batches & Payments.");
-        }
-        throw err;
-      }
-      if (!waits) await dbExec(SET_CLASS, [batchId, id], tx);
-      return { id, waits, enrollmentId, receiptNo };
+      const enr = await createEnrollment(tx, {
+        batchId,
+        studentId: id,
+        feeAmount: fee,
+        paymentMethod: fee === 0 ? "Free" : waits ? NOT_PAID : "Cash at office",
+        approvedImmediately: !waits,
+        reviewedBy: waits ? null : admin.id,
+        duplicateErrorMessage: "This student has already applied for this batch. See Batches & Payments.",
+      });
+      return { id, waits, enrollmentId: enr.enrollmentId, receiptNo: enr.receiptNo };
     });
 
     let emailSent = false;
@@ -1260,6 +1177,11 @@ export const addStudentFn = createServerFn({ method: "POST" })
       if (receipt) {
         const mail = await sendFeeReceiptEmail(receipt);
         emailSent = mail.sent;
+        if (mail.sent) {
+          await dbExec("UPDATE batch_enrollments SET receipt_emailed_at = NOW() WHERE id = ?", [
+            result.enrollmentId,
+          ]);
+        }
       }
     }
     return { id: result.id, waits: result.waits, receiptNo: result.receiptNo, emailSent };

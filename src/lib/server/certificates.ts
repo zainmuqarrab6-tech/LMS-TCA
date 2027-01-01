@@ -26,7 +26,7 @@ export function computeDurationLabel(startDate: string, endDate: string | null):
 export async function nextCertificateNo(
   tx?: Parameters<typeof dbQuery>[2],
 ): Promise<string> {
-  const year = new Date().getFullYear();
+  const year = todayPK().slice(0, 4);
   const [row] = await dbQuery<{ next_id: number }>(
     "SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM certificates",
     [],

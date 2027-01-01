@@ -1,16 +1,24 @@
 import type { SessionUser } from "../types";
-import { ownStudentIds, studentClasses, taughtClassIds } from "./access";
+import { ownStudentIds, studentClasses, taughtClassIds, type ScopeContext } from "./access";
 import { marks } from "./db";
 
 /** SQL condition for the announcements (alias "a") meant for this person. */
-export async function announcementScope(user: SessionUser): Promise<{ where: string; params: (number | string)[] }> {
+export async function announcementScope(
+  user: SessionUser,
+  ctx?: ScopeContext,
+): Promise<{ where: string; params: (number | string)[] }> {
   if (user.role === "admin") return { where: "1 = 1", params: [] };
   const audience = { teacher: "teachers", student: "students", parent: "parents" }[user.role];
-  const studentIds = user.role === "teacher" ? [] : ((await ownStudentIds(user)) ?? []);
+  const studentIds =
+    user.role === "teacher"
+      ? []
+      : ctx?.studentIds !== undefined
+        ? (ctx.studentIds ?? [])
+        : ((await ownStudentIds(user)) ?? []);
   const classes =
     user.role === "teacher"
       ? ((await taughtClassIds(user)) ?? [])
-      : (await studentClasses(studentIds)).member;
+      : (ctx?.access ?? (await studentClasses(studentIds))).member;
   const parts = [`a.audience IN ('all', '${audience}')`];
   const params: (number | string)[] = [];
   if (classes.length > 0) {

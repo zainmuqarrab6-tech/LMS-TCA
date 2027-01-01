@@ -1,4 +1,5 @@
 import { useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import {
   Link,
   Outlet,
@@ -34,8 +35,12 @@ import { cn, initials } from "@/lib/utils";
 import type { SessionUser } from "@/lib/types";
 
 export const Route = createFileRoute("/_app")({
-  beforeLoad: async () => {
-    const user = await getCurrentUserFn();
+  beforeLoad: async ({ context }) => {
+    const user = await context.queryClient.ensureQueryData({
+      queryKey: ["current-user"],
+      queryFn: () => getCurrentUserFn(),
+      staleTime: 5 * 60_000,
+    });
     if (!user) {
       throw redirect({ to: "/login" });
     }
@@ -95,25 +100,11 @@ function AppShellLayout() {
     }
   }
 
-  return (
-    <div className="min-h-dvh flex bg-background">
-      {/* Mobile Backdrop */}
-      {sidebarOpen && (
-        <div
-          className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-xs lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-
-      {/* Sidebar */}
-      <aside
-        className={cn(
-          "fixed lg:sticky top-0 left-0 z-40 h-dvh w-68 shrink-0 flex flex-col bg-academy-navy text-white transition-[transform,visibility] duration-200",
-          sidebarOpen ? "translate-x-0" : "invisible -translate-x-full lg:visible lg:translate-x-0",
-        )}
-      >
+  function renderSidebarBody(onClose?: () => void) {
+    return (
+      <>
         <div className="h-20 px-5 flex items-center justify-between border-b border-white/10">
-          <Link to="/dashboard" className="flex items-center gap-3">
+          <Link to="/dashboard" onClick={onClose} className="flex items-center gap-3">
             <img
               src="/century-logo.png"
               alt="TCA"
@@ -128,14 +119,16 @@ function AppShellLayout() {
               </p>
             </div>
           </Link>
-          <button
-            type="button"
-            aria-label="Close menu"
-            className="lg:hidden grid size-11 shrink-0 place-items-center text-white/80 hover:text-white"
-            onClick={() => setSidebarOpen(false)}
-          >
-            <X className="w-5 h-5" />
-          </button>
+          {onClose && (
+            <button
+              type="button"
+              aria-label="Close menu"
+              className="lg:hidden grid size-11 shrink-0 place-items-center text-white/80 hover:text-white cursor-pointer"
+              onClick={onClose}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
@@ -146,7 +139,7 @@ function AppShellLayout() {
               <Link
                 key={item.to}
                 to={item.to}
-                onClick={() => setSidebarOpen(false)}
+                onClick={onClose}
                 className={cn(
                   "flex items-center gap-3 min-h-11 px-3.5 rounded-xl text-sm font-medium transition",
                   active
@@ -163,7 +156,7 @@ function AppShellLayout() {
 
         <div className="p-4 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] border-t border-white/10 space-y-2">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-academy-gold text-white font-bold text-sm flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-full bg-academy-gold text-academy-navy font-bold text-sm flex items-center justify-center shrink-0">
               {initials(user.name)}
             </div>
             <div className="min-w-0">
@@ -178,7 +171,7 @@ function AppShellLayout() {
           <button
             type="button"
             onClick={() => {
-              setSidebarOpen(false);
+              onClose?.();
               setChangingPassword(true);
             }}
             className="w-full min-h-11 flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold transition cursor-pointer"
@@ -195,6 +188,37 @@ function AppShellLayout() {
             Sign Out
           </button>
         </div>
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-dvh flex bg-background">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-academy-navy focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-white"
+      >
+        Skip to content
+      </a>
+
+      {/* Mobile Drawer (Radix Dialog: traps focus & closes on Escape) */}
+      <Dialog.Root open={sidebarOpen} onOpenChange={setSidebarOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-xs lg:hidden" />
+          <Dialog.Content
+            aria-label="Navigation menu"
+            aria-describedby={undefined}
+            className="fixed inset-y-0 left-0 z-40 flex h-dvh w-68 flex-col bg-academy-navy text-white shadow-2xl outline-none lg:hidden"
+          >
+            <Dialog.Title className="sr-only">Navigation Menu</Dialog.Title>
+            {renderSidebarBody(() => setSidebarOpen(false))}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:sticky top-0 left-0 z-20 h-dvh w-68 shrink-0 flex-col bg-academy-navy text-white">
+        {renderSidebarBody()}
       </aside>
 
       {/* Main Content */}
@@ -236,7 +260,7 @@ function AppShellLayout() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main id="main" className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           <Outlet />
         </main>
       </div>

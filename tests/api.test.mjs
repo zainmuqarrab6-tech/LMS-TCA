@@ -68,7 +68,9 @@ before(async () => {
     ssr: { noExternal: [/^@tanstack\/react-start/] },
   });
   fn = {};
-  for (const f of ["auth-fns", "lms-fns", "batch-fns", "portal-fns"]) Object.assign(fn, await vite.ssrLoadModule(`/src/lib/${f}.ts`));
+  for (const f of ["auth-fns", "lms-fns", "batch-fns", "portal-fns", "certificate-fns", "resource-fns"]) {
+    Object.assign(fn, await vite.ssrLoadModule(`/src/lib/${f}.ts`));
+  }
 
   // Two classes with one teacher and one student each; "paid" has a batch with a fee
   assert.equal((await as("admin", "loginFn", { email: " BOSS@test.pk", password: PASS })).ok, true);
@@ -933,4 +935,186 @@ test("official fee payment receipt issued on payment confirmation and strictly s
   assert.equal(adminReceipt.studentEmail, "rcp1@test.pk");
 
   await refuse("s2", "getOfficialReceiptFn", { enrollmentId: req.id }, FORBIDDEN);
+});
+
+test("H1: quiz resume exposes startedAt/secondsLeft and saves recovered answers if time expired", options, async () => {
+  const qRes = await as("admin", "createQuizFn", {
+    subjectId: ids.bio,
+    title: "Resume Quiz",
+    timeLimitMinutes: 5,
+    questions: [
+      { questionText: "2+2?", optionA: "3", optionB: "4", optionC: "5", optionD: "6", correctOption: "B", marks: 2 },
+    ],
+  });
+  const quizId = qRes.id;
+  const started = await as("s1", "startQuizFn", { quizId });
+  assert.equal(started.timeOver, false);
+  const questionId = String(started.questions[0].id);
+
+  const listMid = await as("s1", "getQuizzesFn");
+  const item = listMid.find((q) => q.id === quizId);
+  assert.ok(item.startedAt);
+  assert.ok(item.secondsLeft > 0);
+
+  // Backdate quiz_starts so time has expired, then send savedAnswers in startQuizFn
+  await db.execute(
+    "UPDATE quiz_starts SET started_at = DATE_SUB(NOW(), INTERVAL 10 MINUTE) WHERE quiz_id = ? AND student_id = ?",
+    [quizId, ids.s1],
+  );
+  const expired = await as("s1", "startQuizFn", {
+    quizId,
+    savedAnswers: { [questionId]: "B" },
+  });
+  assert.equal(expired.timeOver, true);
+  assert.equal(expired.score, 2);
+  assert.equal(expired.totalMarks, 2);
+});
+
+test("H3: marking attendance in two courses on the same day keeps both records", options, async () => {
+  const secondClass = (await as("admin", "saveClassFn", { name: "Extra Att Course", stream: "Computer & IT", sessionYear: "2027" })).id;
+  const b2 = (await as("admin", "saveBatchFn", {
+    title: "Extra Att Batch",
+    classId: secondClass,
+    feeAmount: 0,
+    startDate: "2026-01-01",
+    endDate: "2027-12-31",
+  })).id;
+  await as("s1", "requestBatchEnrollmentFn", { batchId: b2 });
+
+  const day = "2026-12-28";
+  await as("admin", "markAttendanceFn", {
+    classId: ids.free,
+    date: day,
+    entries: [{ studentId: ids.s1, status: "present" }],
+  });
+  await as("admin", "markAttendanceFn", {
+    classId: secondClass,
+    date: day,
+    entries: [{ studentId: ids.s1, status: "absent" }],
+  });
+  const [rows] = await db.execute(
+    "SELECT class_id, status FROM attendance_records WHERE student_id = ? AND attendance_date = ?",
+    [ids.s1, day],
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows.find((r) => Number(r.class_id) === ids.free)?.status, "present");
+  assert.equal(rows.find((r) => Number(r.class_id) === secondClass)?.status, "absent");
+});
+
+test("M10: paid student sees locked course resources with fileUrl null before batch start", options, async () => {
+  const futureClass = (await as("admin", "saveClassFn", { name: "Locked Res Course", stream: "Computer & IT", sessionYear: "2027" })).id;
+  const futureSubj = (await as("admin", "saveSubjectFn", { classId: futureClass, code: "LR-1", name: "Locked Res", teacherId: ids.t1 })).id;
+  const futureBatch = (await as("admin", "saveBatchFn", {
+    title: "Future Res Batch",
+    classId: futureClass,
+    feeAmount: 0,
+    startDate: "2099-01-15",
+    endDate: "2099-04-14",
+  })).id;
+  await as("admin", "saveCourseResourceFn", {
+    subjectId: futureSubj,
+    title: "Locked Notes PDF",
+    category: "notes",
+    fileUrl: "https://example.com/notes.pdf",
+    fileType: "PDF",
+  });
+  await as("s1", "requestBatchEnrollmentFn", { batchId: futureBatch });
+  const resources = await as("s1", "getCourseResourcesFn", { subjectId: futureSubj });
+  assert.equal(resources.length, 1);
+  assert.equal(resources[0].fileUrl, null);
+  assert.equal(resources[0].open, false);
+});
+
+test("Low #10: reverseBatchEnrollmentFn locks an approved enrollment back to pending", options, async () => {
+  const revBatch = (await as("admin", "saveBatchFn", {
+    title: "Reverse Test Batch",
+    classId: ids.paid,
+    feeAmount: 1500,
+    feePeriod: "monthly",
+    startDate: "2026-12-01",
+    endDate: "2027-03-01",
+  })).id;
+  await as("rev1", "applyFn", {
+    batchId: revBatch,
+    name: "Reverse User",
+    email: "rev1@test.pk",
+    phone: "03001117701",
+    password: PASS,
+  });
+  const req = (await as("admin", "getBatchEnrollmentsAdminFn")).find((r) => r.studentEmail === "rev1@test.pk");
+  await as("admin", "reviewBatchEnrollmentFn", { enrollmentId: req.id, status: "approved" });
+  await as("admin", "reverseBatchEnrollmentFn", { enrollmentId: req.id, status: "pending" });
+  const after = (await as("admin", "getBatchEnrollmentsAdminFn")).find((r) => r.id === req.id);
+  assert.equal(after.status, "pending");
+  assert.equal(after.paymentConfirmed, false);
+});
+
+test("H4/M6: public API health, enroll, and application-status work end-to-end", options, async () => {
+  const { handlePublicApi } = await vite.ssrLoadModule("/src/lib/server/public-api.ts");
+  const health = await handlePublicApi(new Request("http://localhost/api/public/health"));
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).ok, true);
+
+  const openBatch = (await as("admin", "saveBatchFn", {
+    title: "Public API Batch",
+    classId: ids.free,
+    feeAmount: 0,
+    startDate: "2026-12-01",
+    endDate: "2027-05-01",
+  })).id;
+  const enrollRes = await handlePublicApi(
+    new Request("http://localhost/api/public/enroll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        batchId: openBatch,
+        name: "Public Student",
+        fatherName: "Father Name",
+        cnic: "33100-1234567-1",
+        gender: "Male",
+        phone: "03001234567",
+        city: "Faisalabad",
+        qualification: "Matric",
+        email: "pubstudent@test.pk",
+        password: PASS,
+      }),
+    }),
+  );
+  assert.equal(enrollRes.status, 201);
+  const enrolled = await enrollRes.json();
+  assert.match(enrolled.applicationNo, /^TCA-\d{4}-\d{4}$/);
+
+  const statusRes = await handlePublicApi(
+    new Request(
+      `http://localhost/api/public/application-status?appNo=${encodeURIComponent(enrolled.applicationNo)}&contact=pubstudent@test.pk`,
+    ),
+  );
+  assert.equal(statusRes.status, 200);
+  const statusData = await statusRes.json();
+  assert.equal(statusData.ok, true);
+  assert.equal(statusData.enrollmentStatus, "approved");
+});
+
+test("H4: production startup seeds idempotently with Basic Computer Course at Rs. 1500 monthly", options, async () => {
+  const { resetDatabaseReadyForTest, dbQuery } = await vite.ssrLoadModule("/src/lib/server/db.ts");
+  const prevEnv = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  try {
+    resetDatabaseReadyForTest();
+    await dbQuery("SELECT 1");
+    const [c1] = await dbQuery("SELECT COUNT(*) AS cnt FROM lessons");
+    const [b1] = await dbQuery(
+      `SELECT b.fee_amount, b.fee_period FROM batches b JOIN classes c ON c.id = b.class_id
+       WHERE LOWER(c.name) = LOWER('Basic Computer Course') LIMIT 1`,
+    );
+    assert.equal(Number(b1?.fee_amount), 1500);
+    assert.equal(b1?.fee_period, "monthly");
+
+    resetDatabaseReadyForTest();
+    await dbQuery("SELECT 1");
+    const [c2] = await dbQuery("SELECT COUNT(*) AS cnt FROM lessons");
+    assert.equal(Number(c2?.cnt), Number(c1?.cnt));
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
 });

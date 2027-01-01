@@ -38,7 +38,12 @@ export function AccountDialog({ user, students, onClose }: { user: DirectoryUser
           );
           setBusy(false);
           if (!ok) return;
-          await queryClient.invalidateQueries();
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["directory-users"] }),
+            queryClient.invalidateQueries({ queryKey: ["subjects"] }),
+            queryClient.invalidateQueries({ queryKey: ["classes"] }),
+            queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+          ]);
           onClose();
         }}
       >

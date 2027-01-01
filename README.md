@@ -45,9 +45,31 @@ npm test
 ```
 `tests/api.test.mjs` needs an empty local MariaDB: set `TEST_DB_PORT`. Without it these tests are skipped. It only ever uses the database `lms_test` on this computer.
 
-## Production build (Hostinger)
+## Production build & Hostinger Deploy (Node 22)
 ```bash
 npm run build
 npm run start
 ```
-The build creates `.output/` including `.output/app.cjs` for Hostinger Node.js hosting.
+The build creates `.output/` including `.output/app.cjs` for Hostinger Node.js hosting:
+1. Select **Node.js 22** in Hostinger hPanel.
+2. Place your production `.env` file **beside** `.output/` (one level above `.output/app.cjs`, i.e., `../.env` relative to `app.cjs`).
+3. Set `PUBLIC_APP_URL=https://lms.thecenturyacademy.com` and `PUBLIC_WEBSITE_URL=https://thecenturyacademy.com`.
+4. Point a 5-minute uptime check (e.g. UptimeRobot) at `GET https://lms.thecenturyacademy.com/api/public/health`.
+
+### Daily MySQL Backups & Retention
+Put DB credentials in `~/.my.cnf` (`chmod 600 ~/.my.cnf`) and schedule a daily Hostinger cron:
+```bash
+0 2 * * * mysqldump --defaults-extra-file=$HOME/.my.cnf --single-transaction --quick DBNAME | gzip > $HOME/backups/lms-$(date +\%F).sql.gz && find $HOME/backups -name 'lms-*.sql.gz' -mtime +14 -delete
+```
+Download an off-site copy weekly and test restoring into a scratch database before each batch launch.
+
+To prune payment proof files older than 12 months after approval:
+```bash
+npm run db:prune-proofs -- --dry-run
+npm run db:prune-proofs
+```
+
+To explicitly re-seed Basic Computer Course weeks/lessons from `database/seeds/basic-computer.json`:
+```bash
+npm run db:seed:curriculum
+```

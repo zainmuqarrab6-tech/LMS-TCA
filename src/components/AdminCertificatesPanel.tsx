@@ -66,7 +66,13 @@ export function AdminCertificatesPanel() {
       "Certificate revoked and hidden from student portal.",
       "Could not revoke certificate.",
     );
-    if (ok) await queryClient.invalidateQueries();
+    if (ok) {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["certificates-admin"] }),
+        queryClient.invalidateQueries({ queryKey: ["my-certificates"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+      ]);
+    }
   }
 
   return (
@@ -342,7 +348,11 @@ function IssueCertificateModal({
     );
     setBusy(false);
     if (!ok) return;
-    await queryClient.invalidateQueries();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["certificates-admin"] }),
+      queryClient.invalidateQueries({ queryKey: ["my-certificates"] }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+    ]);
     onClose();
   }
 

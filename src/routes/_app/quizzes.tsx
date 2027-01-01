@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useBlocker } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CheckCircle2, Play, Plus, Timer, Trash2, Users } from "lucide-react";
@@ -40,24 +40,50 @@ function QuizzesPage() {
   const [running, setRunning] = useState<RunningQuiz | null>(null);
   const [results, setResults] = useState<QuizItem | null>(null);
   const [starting, setStarting] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const list = useQuery({ queryKey: ["quizzes"], queryFn: () => getQuizzesFn() });
   const reload = () => queryClient.invalidateQueries({ queryKey: ["quizzes"] });
 
+  const formatLeft = (sec: number) => {
+    const s = Math.max(0, Math.floor(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  };
+
   async function start(quiz: QuizItem) {
+    const isResume = Boolean(quiz.startedAt);
     if (
+      !isResume &&
       !window.confirm(
         `Start "${quiz.title}"? You have ${quiz.timeLimitMinutes} minutes. The clock keeps running if you close the page.`,
       )
     ) {
       return;
     }
+    const key = `lms-quiz-${user.id}-${quiz.id}`;
+    let savedAnswers: Answers | undefined;
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Answers;
+        if (parsed && typeof parsed === "object") savedAnswers = parsed;
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+
     setStarting(true);
     await save(
       async () => {
-        const res = await startQuizFn({ data: { quizId: quiz.id } });
+        const res = await startQuizFn({
+          data: { quizId: quiz.id, ...(savedAnswers ? { savedAnswers } : {}) },
+        });
         if (res.timeOver) {
+          localStorage.removeItem(key);
           await reload();
-          throw new Error("The time for this quiz is over. Please talk to your teacher.");
+          toast.info(`Quiz time ended. Your saved answers were submitted: ${res.score} / ${res.totalMarks}`, {
+            duration: 8000,
+          });
+          return;
         }
         setRunning({ quiz, questions: res.questions, deadline: Date.now() + res.secondsLeft * 1000 });
       },
@@ -123,7 +149,12 @@ function QuizzesPage() {
                   </p>
                 ) : (
                   <button type="button" disabled={starting} onClick={() => start(q)} className={primaryBtn}>
-                    <Play className="size-4" /> Start quiz
+                    <Play className="size-4" />{" "}
+                    {q.startedAt
+                      ? (q.secondsLeft ?? 0) > 0
+                        ? `Resume quiz (${formatLeft(q.secondsLeft ?? 0)} left)`
+                        : "Submit saved answers"
+                      : "Start quiz"}
                   </button>
                 ))}
               {user.role === "parent" && (
@@ -141,12 +172,15 @@ function QuizzesPage() {
                   {q.attemptCount === 0 && (
                     <button
                       type="button"
+                      disabled={deletingId === q.id}
                       className={dangerBtn}
                       aria-label={`Delete ${q.title}`}
                       onClick={async () => {
                         if (!window.confirm(`Delete the quiz "${q.title}"?`)) return;
+                        setDeletingId(q.id);
                         await save(() => deleteQuizFn({ data: { id: q.id } }), "Quiz deleted.", "It could not be deleted.");
                         await reload();
+                        setDeletingId(null);
                       }}
                     >
                       <Trash2 className="size-4" />
@@ -184,6 +218,27 @@ function QuizRun({
   const sent = useRef(false);
   const latest = useRef(answers);
   const secondsLeft = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const [liveNotice, setLiveNotice] = useState("");
+  const announcedRef = useRef(new Set<string>());
+
+  useBlocker({
+    shouldBlockFn: () =>
+      !sent.current && !window.confirm("Your quiz is still running. Leave? The clock keeps going."),
+    enableBeforeUnload: () => !sent.current,
+  });
+
+  useEffect(() => {
+    if (secondsLeft <= 300 && secondsLeft > 60 && !announcedRef.current.has("5m")) {
+      announcedRef.current.add("5m");
+      setLiveNotice("5 minutes remaining in this quiz.");
+    } else if (secondsLeft <= 60 && secondsLeft > 0 && !announcedRef.current.has("1m")) {
+      announcedRef.current.add("1m");
+      setLiveNotice("1 minute remaining in this quiz.");
+    } else if (secondsLeft === 0 && !announcedRef.current.has("0")) {
+      announcedRef.current.add("0");
+      setLiveNotice("Time is over. Submitting your quiz answers.");
+    }
+  }, [secondsLeft]);
 
   function choose(id: number, option: Option) {
     latest.current = { ...latest.current, [String(id)]: option };
@@ -242,6 +297,9 @@ function QuizRun({
           <Timer className="size-4" />
           {String(Math.floor(secondsLeft / 60)).padStart(2, "0")}:{String(secondsLeft % 60).padStart(2, "0")}
         </p>
+        <span className="sr-only" aria-live="assertive">
+          {liveNotice}
+        </span>
       </div>
       <ol className="space-y-6 p-4">
         {questions.map((q, i) => (
@@ -298,6 +356,7 @@ function QuizRun({
 
 function QuizResults({ quiz, onClose }: { quiz: QuizItem; onClose: () => void }) {
   const queryClient = useQueryClient();
+  const [allowingId, setAllowingId] = useState<number | null>(null);
   const attempts = useQuery({
     queryKey: ["quiz-attempts", quiz.id],
     queryFn: () => getQuizAttemptsFn({ data: { quizId: quiz.id } }),
@@ -323,9 +382,11 @@ function QuizResults({ quiz, onClose }: { quiz: QuizItem; onClose: () => void })
                 <p className="text-sm font-bold">{a.score === null ? "—" : `${a.score} / ${a.totalMarks}`}</p>
                 <button
                   type="button"
+                  disabled={allowingId === a.studentId}
                   className={plainBtn}
                   onClick={async () => {
                     if (!window.confirm(`Let ${a.studentName} take this quiz again? The present result is deleted.`)) return;
+                    setAllowingId(a.studentId);
                     await save(
                       () => allowQuizAgainFn({ data: { quizId: quiz.id, studentId: a.studentId } }),
                       "The student can take the quiz again.",
@@ -333,9 +394,10 @@ function QuizResults({ quiz, onClose }: { quiz: QuizItem; onClose: () => void })
                     );
                     await queryClient.invalidateQueries({ queryKey: ["quiz-attempts", quiz.id] });
                     await queryClient.invalidateQueries({ queryKey: ["quizzes"] });
+                    setAllowingId(null);
                   }}
                 >
-                  Allow again
+                  {allowingId === a.studentId ? "Saving…" : "Allow again"}
                 </button>
               </div>
             </li>
