@@ -16,7 +16,7 @@ import type {
 } from "./types";
 import { dbExec, dbQuery, marks, syncAcademyCourses, transaction } from "./server/db";
 import { readStoredFile, saveStoredFile } from "./server/files";
-import { type ClassAccess, lockedError, ownStudentIds, requireOwnSubject, studentClasses, subjectScope, taughtClassIds, weekTimes } from "./server/access";
+import { type ClassAccess, lockedError, ownStudentIds, requireOwnSubject, studentClasses, subjectScope, taughtClassIds, weekClosedError, weekTimes } from "./server/access";
 import { requireRole, requireUser } from "./server/auth";
 import { addDaysPK, parseVideoSource, toNotesPreviewUrl, todayPK } from "./utils";
 
@@ -28,7 +28,7 @@ async function requireOpenSubject(studentId: number, subjectId: number, weekId: 
   if (!access.open.includes(subject.class_id)) throw lockedError(access, subject.class_id);
   const [week] = weekId ? await dbQuery<{ week_no: number }>("SELECT week_no FROM course_weeks WHERE id = ?", [weekId]) : [];
   const times = weekTimes(access, subject.class_id, week?.week_no ?? null);
-  if (!times.open) throw new Error("This week is not open yet.");
+  if (!times.open) throw weekClosedError(times);
   return times;
 }
 
@@ -591,7 +591,7 @@ export const getOutlineFn = createServerFn({ method: "GET" })
         rows.filter((r) => (w.id === null ? !r.week_id || !known.has(r.week_id) : r.week_id === w.id));
       const times = access
         ? weekTimes(access, subject.class_id, w.week_no)
-        : { open: true, opensAt: null, endsAt: null, over: false };
+        : { open: true, opensAt: null, endsAt: null, over: false, feeLocked: false };
       return {
         id: w.id,
         weekNo: w.week_no,
@@ -600,6 +600,7 @@ export const getOutlineFn = createServerFn({ method: "GET" })
         open: times.open,
         opensAt: times.opensAt,
         endsAt: times.endsAt,
+        feeLocked: times.feeLocked,
         lessons: own(lessons).map((l) => ({
           id: l.id,
           title: l.title,

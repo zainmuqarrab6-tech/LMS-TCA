@@ -19,6 +19,8 @@ import { countOnceDb, forgetDb, tooOftenDb } from "./server/limits";
 import { announcementScope } from "./server/announcements";
 import { log } from "./server/logger";
 import { sendPasswordResetCodeEmail } from "./server/mailer";
+import { ensureMonthlyVouchers } from "./server/monthly-fees";
+import { LMS_KEEPS_SCHOOL_RECORDS } from "./features";
 
 export const getCurrentUserFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<SessionUser | null> => {
@@ -208,6 +210,8 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
   const user = await requireUser();
   const ownIds = await ownStudentIds(user);
   const studentIds = ownIds ?? [];
+  // A new month's voucher must exist before access is worked out, or a late fee would not lock
+  if (ownIds && ownIds.length > 0) await ensureMonthlyVouchers(ownIds).catch(() => 0);
   const access = ownIds ? await studentClasses(studentIds) : null;
   const ctx = { studentIds: ownIds, access };
   const count = async (sql: string, params: number[] = []) =>
@@ -311,6 +315,8 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
 
   let attendancePercent: number | null = null;
   let unpaidFeeTotal = 0;
+  /** The next monthly fee to pay, shown on the dashboard from a week before it is due. */
+  let feeNotice: { voucherMonth: string; amountLeft: number; dueDate: string; proofStatus: string; locked: boolean } | null = null;
   let enrollments: {
     id: number;
     applicationNo: string | null;
@@ -391,6 +397,29 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
       studentIds,
     );
     unpaidFeeTotal = Number(fee?.due ?? 0);
+    if (LMS_KEEPS_SCHOOL_RECORDS) {
+      const [next] = await dbQuery<{
+        voucher_month: string;
+        amount_left: string;
+        due_date: string;
+        proof_status: string;
+      }>(
+        `SELECT voucher_month, amount - paid_amount AS amount_left, due_date, proof_status
+         FROM fee_vouchers
+         WHERE status != 'paid' AND enrollment_id IS NOT NULL AND student_id IN (${marks(studentIds)})
+         ORDER BY due_date ASC, id ASC LIMIT 1`,
+        studentIds,
+      );
+      if (next) {
+        feeNotice = {
+          voucherMonth: next.voucher_month,
+          amountLeft: Number(next.amount_left),
+          dueDate: next.due_date,
+          proofStatus: next.proof_status,
+          locked: (access?.feeLockFrom.size ?? 0) > 0,
+        };
+      }
+    }
   }
 
   let adminStats: {
@@ -486,6 +515,7 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
 
   return {
     stats: { subjects, totalStudents, pendingAssignments, openDoubts, attendancePercent, unpaidFeeTotal },
+    feeNotice,
     adminStats,
     continueLearning,
     enrollments,

@@ -1122,3 +1122,81 @@ test("H4: production startup seeds idempotently with Basic Computer Course at Rs
     process.env.NODE_ENV = prevEnv;
   }
 });
+
+test("monthly fee: months 2+ are made by the LMS, paid with proof, and a late month closes new weeks", options, async () => {
+  const classId = (await as("admin", "saveClassFn", { name: "Monthly", stream: "Computer", sessionYear: "2026", withSubject: true, teacherId: ids.t1 })).id;
+  const subjectId = (await as("t1", "getSubjectsFn")).find((s) => s.classId === classId).id;
+  const lessonIds = [];
+  for (let weekNo = 1; weekNo <= 8; weekNo += 1) {
+    const weekId = (await as("t1", "saveWeekFn", { subjectId, weekNo, title: `Module ${weekNo}` })).id;
+    lessonIds.push((await as("t1", "saveLessonFn", { subjectId, weekId, title: `M${weekNo}`, videoUrl: `https://youtu.be/monthly${String(weekNo).padStart(4, "0")}` })).id);
+  }
+  const batchId = (await as("admin", "saveBatchFn", { title: "Monthly batch", classId, feeAmount: 1500, feePeriod: "monthly", startDate: "2098-01-01" })).id;
+  // The batch started 40 days ago and runs 3 months: month 2 is about 10 days late, month 3 is not due yet
+  await db.query(
+    "UPDATE batches SET start_date = DATE(NOW() - INTERVAL 40 DAY), start_time = '00:00:00', end_date = DATE(NOW() + INTERVAL 50 DAY) WHERE id = ?",
+    [batchId],
+  );
+  const add = async (key) => {
+    const id = (await as("admin", "addStudentFn", { name: key, email: `${key}@monthly.pk`, password: PASS, batchId, feeReceived: true })).id;
+    await as(key, "loginFn", { email: `${key}@monthly.pk`, password: PASS });
+    return id;
+  };
+  await add("m1");
+
+  const mine = async () => (await as("m1", "getFeeVouchersFn")).filter((v) => v.periodNo !== null);
+  const [v] = await mine();
+  assert.deepEqual([v.periodNo, v.amount, v.status, v.locksWeeks, v.proofStatus], [2, 1500, "unpaid", true, "none"]);
+  assert.equal((await mine()).length, 1, "made once, however often it is asked");
+
+  // Weeks that opened on or after the due date of month 2 are closed; earlier weeks stay open
+  const weeksOpen = async () => {
+    const outline = (await as("m1", "getOutlineFn", { subjectId })).filter((w) => w.weekNo);
+    return outline.filter((w) => w.opensAt && new Date(`${w.opensAt.replace(" ", "T")}+05:00`) <= new Date());
+  };
+  const started = await weeksOpen();
+  assert.ok(started.some((w) => w.feeLocked) && started.some((w) => !w.feeLocked));
+  for (const w of started) assert.equal(w.open, w.opensAt.slice(0, 10) < v.dueDate, `week ${w.weekNo}`);
+  await refuse("m1", "toggleLessonCompleteFn", { lessonId: lessonIds[5], completed: true }, /^Error: FEE_DUE$/);
+  assert.ok(!(await as("m1", "getLessonsFn", { subjectId })).some((l) => l.title === "M6"));
+  assert.equal((await as("m1", "getDashboardSummaryFn")).feeNotice.locked, true);
+
+  // Sending the payment: own voucher only, one transaction pays one fee, one proof at a time
+  const pay = { voucherId: v.id, paymentMethod: "JazzCash", transactionId: "M2-1" };
+  await refuse("s1", "submitFeeProofFn", pay, FORBIDDEN);
+  await refuse("t1", "submitFeeProofFn", pay, FORBIDDEN);
+  await refuse("m1", "submitFeeProofFn", { ...pay, transactionId: "TX2" }, /already used/);
+  await as("m1", "submitFeeProofFn", { ...pay, proofFileName: "r.png", proofFileData: `data:image/png;base64,${Buffer.alloc(1000, 7).toString("base64")}` });
+  await refuse("m1", "submitFeeProofFn", { ...pay, transactionId: "M2-2" }, /already with the office/);
+  // While the office checks, the weeks are open again
+  assert.ok((await weeksOpen()).every((w) => w.open && !w.feeLocked));
+  await refuse("m1", "getFeeProofFn", { voucherId: v.id }, FORBIDDEN);
+  assert.ok((await as("admin", "getFeeProofFn", { voucherId: v.id })).data.startsWith("data:image/png;base64,"));
+
+  // Returned with a reason: locked again, the student sees why and sends it again
+  await refuse("m1", "reviewFeeProofFn", { voucherId: v.id, decision: "approved" }, FORBIDDEN);
+  await refuse("admin", "reviewFeeProofFn", { voucherId: v.id, decision: "rejected" }, /why/);
+  await as("admin", "reviewFeeProofFn", { voucherId: v.id, decision: "rejected", note: "Wrong ID" });
+  const [back] = await mine();
+  assert.deepEqual([back.proofStatus, back.proofNote, back.locksWeeks], ["rejected", "Wrong ID", true]);
+  const oldFile = (await row("SELECT proof_file_id AS id FROM fee_vouchers WHERE id = ?", [v.id])).id;
+  assert.ok(oldFile);
+  await as("m1", "submitFeeProofFn", { ...pay, transactionId: "M2-3" });
+  assert.equal((await row("SELECT COUNT(*) AS n FROM stored_files WHERE id = ?", [oldFile])).n, 0, "the returned receipt is removed");
+
+  // Two admins accept at the same moment: one decision, the voucher is paid in full
+  const accept = () => as("admin", "reviewFeeProofFn", { voucherId: v.id, decision: "approved" });
+  const both = await Promise.allSettled([accept(), accept()]);
+  assert.equal(both.filter((r) => r.status === "fulfilled").length, 1);
+  assert.deepEqual(await row("SELECT status, paid_amount, proof_status FROM fee_vouchers WHERE id = ?", [v.id]), {
+    status: "paid", paid_amount: "1500.00", proof_status: "approved",
+  });
+  assert.ok((await weeksOpen()).every((w) => w.open));
+  await refuse("m1", "submitFeeProofFn", { ...pay, transactionId: "M2-4" }, /already paid/);
+
+  // A voucher the admin already made by hand for that month is taken over, not billed twice
+  const m2 = await add("m2");
+  await as("admin", "createFeeVoucherFn", { studentId: m2, voucherMonth: v.dueDate.slice(0, 7), amount: 1200, dueDate: v.dueDate });
+  const m2Vouchers = await as("m2", "getFeeVouchersFn");
+  assert.deepEqual(m2Vouchers.map((x) => [x.periodNo, x.amount]), [[2, 1200]]);
+});

@@ -1,11 +1,13 @@
 import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server";
 import type { Register } from "@tanstack/react-router";
 import { warmDatabase } from "./lib/server/db";
+import { startMonthlyFeeJob } from "./lib/server/monthly-fees";
 import { handleCourseMaterial } from "./lib/server/course-materials";
 import { handlePublicApi } from "./lib/server/public-api";
 
 if (process.env["NODE_ENV"] !== "test") {
   warmDatabase();
+  startMonthlyFeeJob();
 }
 
 const fetchHandler = createStartHandler({

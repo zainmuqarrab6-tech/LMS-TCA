@@ -27,15 +27,25 @@ async function main() {
          AND (proof_file_id IS NOT NULL OR proof_file_data IS NOT NULL)`,
       [months],
     );
+    // Monthly fee proofs: 12+ months after the office decided
+    const [feeRows] = await conn.execute(
+      `SELECT id, proof_file_id FROM fee_vouchers
+       WHERE proof_status IN ('approved', 'rejected')
+         AND proof_reviewed_at IS NOT NULL
+         AND proof_reviewed_at < DATE_SUB(NOW(), INTERVAL ? MONTH)
+         AND proof_file_id IS NOT NULL`,
+      [months],
+    );
     const [orphans] = await conn.execute(
       `SELECT id FROM stored_files sf
        WHERE sf.created_at < DATE_SUB(NOW(), INTERVAL 1 DAY)
          AND NOT EXISTS (SELECT 1 FROM batch_enrollments be WHERE be.proof_file_id = sf.id)
+         AND NOT EXISTS (SELECT 1 FROM fee_vouchers fv WHERE fv.proof_file_id = sf.id)
          AND NOT EXISTS (SELECT 1 FROM assignment_submissions sub WHERE sub.submission_file_id = sf.id)
          AND NOT EXISTS (SELECT 1 FROM course_resources cr WHERE cr.file_id = sf.id)`,
     );
     console.log(
-      `[TCA-LMS] Found ${rows.length} old payment proof(s) (older than ${months} months) and ${orphans.length} orphaned stored_files row(s).`,
+      `[TCA-LMS] Found ${rows.length + feeRows.length} old payment proof(s) (older than ${months} months) and ${orphans.length} orphaned stored_files row(s).`,
     );
     if (dryRun) return;
 
@@ -48,6 +58,10 @@ async function main() {
         await conn.execute("DELETE FROM stored_files WHERE id = ?", [r.proof_file_id]);
       }
     }
+    for (const r of feeRows) {
+      await conn.execute("UPDATE fee_vouchers SET proof_file_id = NULL WHERE id = ?", [r.id]);
+      await conn.execute("DELETE FROM stored_files WHERE id = ?", [r.proof_file_id]);
+    }
     for (const o of orphans) {
       await conn.execute("DELETE FROM stored_files WHERE id = ?", [o.id]);
     }
@@ -55,7 +69,7 @@ async function main() {
       "DELETE FROM rate_limits WHERE window_start < DATE_SUB(NOW(), INTERVAL 1 DAY)",
     );
     console.log(
-      `[TCA-LMS] Pruned ${rows.length} old payment proof(s), ${orphans.length} orphan(s), and ${rateRes.affectedRows ?? 0} expired rate limit(s).`,
+      `[TCA-LMS] Pruned ${rows.length + feeRows.length} old payment proof(s), ${orphans.length} orphan(s), and ${rateRes.affectedRows ?? 0} expired rate limit(s).`,
     );
   } finally {
     await conn.end();

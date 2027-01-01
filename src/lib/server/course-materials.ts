@@ -96,6 +96,11 @@ export async function handleCourseMaterial(request: Request): Promise<Response> 
       const access = await studentClasses(studentIds);
       const timing = weekTimes(access, resource.class_id, resource.week_no);
       if (!timing.open) {
+        if (timing.feeLocked) {
+          return new Response("This material opens after your monthly fee is paid. See Fee Status in the LMS.", {
+            status: 403,
+          });
+        }
         return new Response("This material is locked until your payment is confirmed and the week opens.", {
           status: 403,
         });

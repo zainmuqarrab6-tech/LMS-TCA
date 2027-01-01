@@ -1,7 +1,9 @@
 import type { SessionUser } from "../types";
 import { dbQuery, marks } from "./db";
 import { getLinkedStudentIds } from "./auth";
-import { addDaysPK, parsePK } from "../utils";
+import { addDaysPK, parsePK, todayPK } from "../utils";
+import { LMS_KEEPS_SCHOOL_RECORDS } from "../features";
+import { lateBefore, weekFeeLocked } from "../fee-schedule";
 
 /** Classes a student belongs to: the one set by the office and those of payment-confirmed approved batches. */
 const STUDENT_CLASSES = `
@@ -25,18 +27,57 @@ export interface ClassAccess {
   opensAt: Map<number, string>;
   /** From when the weeks of a course are counted. Missing: there is no start, so every week is open. */
   startsAt: Map<number, string>;
+  /**
+   * A monthly fee of this class is more than FEE_GRACE_DAYS late: weeks that open on or after this
+   * due date ("2027-02-15") stay closed until it is paid or its proof is sent. Missing: nothing is late.
+   */
+  feeLockFrom: Map<number, string>;
 }
 
 /** Week 2 opens 7 days after the start of the batch, at the same time of day, and ends when week 3 opens. */
 export function weekTimes(access: ClassAccess, classId: number, weekNo: number | null) {
   const start = access.startsAt.get(classId);
   const classOpen = access.open.includes(classId);
-  if (!weekNo || !start) return { opensAt: null, endsAt: null, open: classOpen, over: false };
+  if (!weekNo || !start) return { opensAt: null, endsAt: null, open: classOpen, over: false, feeLocked: false };
   const after = (weeks: number) => addDaysPK(start.slice(0, 10), weeks * 7) + start.slice(10);
   const opensAt = after(weekNo - 1);
   const endsAt = after(weekNo);
   const now = Date.now();
-  return { opensAt, endsAt, open: classOpen && parsePK(opensAt).getTime() <= now, over: parsePK(endsAt).getTime() <= now };
+  const feeLocked = weekFeeLocked(opensAt, access.feeLockFrom.get(classId));
+  return {
+    opensAt,
+    endsAt,
+    open: classOpen && !feeLocked && parsePK(opensAt).getTime() <= now,
+    over: parsePK(endsAt).getTime() <= now,
+    feeLocked,
+  };
+}
+
+/** Why a week cannot be opened: not yet, or a monthly fee is late. */
+export function weekClosedError(times: { feeLocked?: boolean }): Error {
+  return new Error(times.feeLocked ? "FEE_DUE" : "This week is not open yet.");
+}
+
+/**
+ * Earliest due date of a monthly voucher more than FEE_GRACE_DAYS late, per student and class.
+ * A voucher whose proof waits for the office does not lock: the student has done their part.
+ */
+async function lateFees(studentIds: number[]): Promise<Map<string, string>> {
+  const late = new Map<string, string>();
+  if (!LMS_KEEPS_SCHOOL_RECORDS || studentIds.length === 0) return late;
+  const rows = await dbQuery<{ student_id: number; class_id: number; lock_from: string }>(
+    `SELECT fv.student_id, b.class_id, MIN(fv.due_date) AS lock_from
+     FROM fee_vouchers fv
+     JOIN batch_enrollments be ON be.id = fv.enrollment_id
+     JOIN batches b ON b.id = be.batch_id
+     WHERE fv.student_id IN (${marks(studentIds)})
+       AND fv.status != 'paid' AND fv.proof_status != 'pending'
+       AND fv.due_date < ?
+     GROUP BY fv.student_id, b.class_id`,
+    [...studentIds, lateBefore(todayPK())],
+  );
+  for (const r of rows) late.set(`${r.student_id}-${r.class_id}`, String(r.lock_from).slice(0, 10));
+  return late;
 }
 
 /**
@@ -46,7 +87,14 @@ export function weekTimes(access: ClassAccess, classId: number, weekNo: number |
  * - put into a class by the office: at once, unless that class has a paid batch.
  */
 export async function studentClasses(studentIds: number[]): Promise<ClassAccess> {
-  const access: ClassAccess = { mine: [], member: [], open: [], opensAt: new Map(), startsAt: new Map() };
+  const access: ClassAccess = {
+    mine: [],
+    member: [],
+    open: [],
+    opensAt: new Map(),
+    startsAt: new Map(),
+    feeLockFrom: new Map(),
+  };
   if (studentIds.length === 0) return access;
   const rows = await dbQuery<{
     student_id: number;
@@ -74,6 +122,12 @@ export async function studentClasses(studentIds: number[]): Promise<ClassAccess>
   );
   const mine = new Set(rows.map((r) => r.class_id));
   const member = new Set<number>();
+  // Who gives access to a class: a parent with two children there is locked only if both are late
+  const through = new Map<number, Set<number>>();
+  const by = (classId: number, studentId: number) => {
+    if (!through.has(classId)) through.set(classId, new Set());
+    through.get(classId)!.add(studentId);
+  };
   const open = new Set<number>();
   // Of two children in one class, the one who is further on counts
   const always = new Set<number>();
@@ -90,11 +144,13 @@ export async function studentClasses(studentIds: number[]): Promise<ClassAccess>
       if (own.some((r) => r.status === "office" && !Number(r.paid)) && !own.some((r) => r.status === "pending")) {
         member.add(classId);
         open.add(classId);
+        by(classId, own[0]!.student_id);
         count(classId, own.find((r) => r.status === "office")!.starts_at);
       }
       continue;
     }
     member.add(classId);
+    by(classId, own[0]!.student_id);
     count(classId, approved.map((r) => r.starts_at!).sort()[0]!);
     if (approved.some((r) => Number(r.started))) {
       open.add(classId);
@@ -106,6 +162,13 @@ export async function studentClasses(studentIds: number[]): Promise<ClassAccess>
   // A parent with two children in one class sees it as soon as one child may
   for (const classId of open) access.opensAt.delete(classId);
   for (const classId of always) access.startsAt.delete(classId);
+  const late = await lateFees(studentIds);
+  if (late.size > 0) {
+    for (const [classId, students] of through) {
+      const locks = [...students].map((id) => late.get(`${id}-${classId}`));
+      if (locks.every(Boolean)) access.feeLockFrom.set(classId, (locks as string[]).sort().at(-1)!);
+    }
+  }
   return { ...access, mine: [...mine], member: [...member], open: [...open] };
 }
 
