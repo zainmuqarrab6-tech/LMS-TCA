@@ -31,7 +31,8 @@ async function main() {
       `SELECT id FROM stored_files sf
        WHERE sf.created_at < DATE_SUB(NOW(), INTERVAL 1 DAY)
          AND NOT EXISTS (SELECT 1 FROM batch_enrollments be WHERE be.proof_file_id = sf.id)
-         AND NOT EXISTS (SELECT 1 FROM assignment_submissions sub WHERE sub.submission_file_id = sf.id)`,
+         AND NOT EXISTS (SELECT 1 FROM assignment_submissions sub WHERE sub.submission_file_id = sf.id)
+         AND NOT EXISTS (SELECT 1 FROM course_resources cr WHERE cr.file_id = sf.id)`,
     );
     console.log(
       `[TCA-LMS] Found ${rows.length} old payment proof(s) (older than ${months} months) and ${orphans.length} orphaned stored_files row(s).`,

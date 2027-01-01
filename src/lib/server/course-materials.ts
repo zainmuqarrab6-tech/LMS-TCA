@@ -71,17 +71,18 @@ export async function handleCourseMaterial(request: Request): Promise<Response> 
     return new Response("Forbidden.", { status: 403 });
   }
 
+  const dbUrl = `/course-materials/${rel}`;
+  const [resource] = await dbQuery<{ class_id: number; week_no: number | null; file_id: number | null }>(
+    `SELECT s.class_id, w.week_no, r.file_id
+     FROM course_resources r
+     JOIN subjects s ON s.id = r.subject_id
+     LEFT JOIN course_weeks w ON w.id = r.week_id
+     WHERE r.file_url = ?
+     LIMIT 1`,
+    [dbUrl],
+  );
+
   if (user.role !== "admin") {
-    const dbUrl = `/course-materials/${rel}`;
-    const [resource] = await dbQuery<{ class_id: number; week_no: number | null }>(
-      `SELECT s.class_id, w.week_no
-       FROM course_resources r
-       JOIN subjects s ON s.id = r.subject_id
-       LEFT JOIN course_weeks w ON w.id = r.week_id
-       WHERE r.file_url = ?
-       LIMIT 1`,
-      [dbUrl],
-    );
     if (!resource) {
       return new Response("Resource not found.", { status: 404 });
     }
@@ -102,6 +103,27 @@ export async function handleCourseMaterial(request: Request): Promise<Response> 
     }
   }
 
+  // Primary: serve directly from MySQL stored_files (so PDFs do not need to live in git/public repo)
+  if (resource?.file_id) {
+    const [stored] = await dbQuery<{ file_name: string; mime_type: string; content: Buffer }>(
+      "SELECT file_name, mime_type, content FROM stored_files WHERE id = ? LIMIT 1",
+      [resource.file_id],
+    );
+    if (stored) {
+      return new Response(request.method === "HEAD" ? null : new Uint8Array(stored.content), {
+        status: 200,
+        headers: {
+          "Content-Type": stored.mime_type || "application/octet-stream",
+          "Content-Length": String(stored.content.byteLength),
+          "Content-Disposition": `inline; filename="${stored.file_name.replace(/"/g, "")}"`,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, max-age=3600",
+        },
+      });
+    }
+  }
+
+  // Fallback during transition: read from private/course-materials on disk
   let data: Buffer;
   try {
     data = await fs.readFile(resolved);

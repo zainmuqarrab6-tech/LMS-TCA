@@ -222,4 +222,12 @@ export async function applySchemaMigrations(conn: mysql.PoolConnection): Promise
     `);
     await markApplied(conn, "007_progress_and_resets");
   }
+
+  // 008: Store course resource PDFs/ZIPs in MySQL stored_files instead of the git repo
+  if (!(await isApplied(conn, "008_resource_files_in_db"))) {
+    if (!(await hasColumn(conn, "course_resources", "file_id"))) {
+      await conn.query("ALTER TABLE course_resources ADD COLUMN file_id INT NULL");
+    }
+    await markApplied(conn, "008_resource_files_in_db");
+  }
 }

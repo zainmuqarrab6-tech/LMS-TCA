@@ -450,6 +450,7 @@ CREATE TABLE IF NOT EXISTS course_resources (
   category ENUM('notes', 'slides', 'practice', 'guide') NOT NULL DEFAULT 'notes',
   description TEXT NULL,
   file_url VARCHAR(500) NOT NULL,
+  file_id INT NULL,
   file_type VARCHAR(40) NOT NULL DEFAULT 'PDF',
   sort_order INT NOT NULL DEFAULT 1,
   created_by INT NULL,

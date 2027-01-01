@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import mysql from "mysql2/promise";
 import { hashPassword } from "./password";
 import { ACADEMY_COURSES, REMOVED_SCHOOL_CLASSES } from "../academy-courses";
@@ -399,6 +401,48 @@ async function seedBasicComputerCurriculum(connection: mysql.PoolConnection): Pr
   );
 }
 
+async function importCourseMaterialsToDb(connection: mysql.PoolConnection): Promise<void> {
+  const root = path.resolve(
+    process.env["MATERIALS_DIR"] || path.join(process.cwd(), "private"),
+    "course-materials",
+  );
+  const [rows] = await connection.execute<mysql.RowDataPacket[]>(
+    "SELECT id, file_url FROM course_resources WHERE file_url LIKE '/course-materials/%' AND file_id IS NULL",
+  );
+  let imported = 0;
+  for (const r of rows) {
+    const id = Number(r["id"]);
+    const rel = String(r["file_url"]).replace(/^\/course-materials\//, "");
+    if (!rel || rel.includes("..") || rel.includes("\\")) continue;
+    const full = path.resolve(root, rel);
+    if (!full.startsWith(root + path.sep)) continue;
+    let content: Buffer;
+    try {
+      content = await fs.readFile(full);
+    } catch {
+      continue;
+    }
+    const ext = path.extname(full).toLowerCase();
+    const mime =
+      ext === ".pdf"
+        ? "application/pdf"
+        : ext === ".zip"
+          ? "application/zip"
+          : "application/octet-stream";
+    const fileName = path.basename(full);
+    const [res] = await connection.execute<mysql.ResultSetHeader>(
+      "INSERT INTO stored_files (file_name, mime_type, size_bytes, content) VALUES (?, ?, ?, ?)",
+      [fileName, mime, content.byteLength, content],
+    );
+    await connection.execute("UPDATE course_resources SET file_id = ? WHERE id = ?", [res.insertId, id]);
+    imported += 1;
+  }
+  log("info", "db.importMaterials", "Imported course materials into MySQL stored_files", {
+    totalCandidates: rows.length,
+    imported,
+  });
+}
+
 /** One-time seed: Resources (notes/slides/practice), 4 quizzes (40 MCQs), lesson notes links, assignment attachments & 3 announcements. */
 async function seedBasicComputerMaterials(connection: mysql.PoolConnection): Promise<void> {
   const [subjectRows] = await connection.execute<mysql.RowDataPacket[]>(
@@ -668,6 +712,7 @@ async function prepareDatabase(): Promise<void> {
         { name: "set_basic_computer_monthly_fee_v1", fn: setBasicComputerMonthlyFee },
         { name: "seed_basic_computer_curriculum_v1", fn: seedBasicComputerCurriculum },
         { name: "seed_basic_computer_materials_v1", fn: seedBasicComputerMaterials },
+        { name: "import_course_materials_to_db_v1", fn: importCourseMaterialsToDb },
       ];
       for (const s of seeds) {
         try {
