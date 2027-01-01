@@ -49,10 +49,11 @@ export function BatchFormDialog({
       onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
-        const startDate = form.launchStatus === "open_now" ? today : form.startDate;
-        const startTime = form.launchStatus === "open_now" ? "00:00" : form.startTime;
+        const switchingToOpenNow = form.launchStatus === "open_now" && (!batch || initialLaunchStatus !== "open_now");
+        const startDate = switchingToOpenNow ? today : form.startDate;
+        const startTime = switchingToOpenNow ? "00:00" : form.startTime;
         const endDate =
-          form.launchStatus === "open_now" && (!form.endDate || form.endDate <= today)
+          switchingToOpenNow && (!form.endDate || form.endDate <= today)
             ? sessionEnd(today, 3)
             : form.endDate;
         const ok = await save(
@@ -144,7 +145,7 @@ export function BatchFormDialog({
           <option value="coming_soon">Coming Soon (Closed)</option>
         </select>
       </Field>
-      {form.launchStatus !== "open_now" && (
+      {form.launchStatus !== "open_now" ? (
         <>
           <Field label="Start date">
             <input
@@ -170,7 +171,11 @@ export function BatchFormDialog({
             />
           </Field>
         </>
-      )}
+      ) : batch ? (
+        <Field label="Start date (kept unchanged)">
+          <input type="date" readOnly className={`${inputCls} bg-slate-50 text-slate-600`} value={form.startDate} />
+        </Field>
+      ) : null}
       <Field label="End date">
         <input
           type="date"

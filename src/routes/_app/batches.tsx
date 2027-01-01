@@ -200,8 +200,24 @@ function BatchesPage() {
                           <button
                             key={st}
                             type="button"
+                            aria-pressed={active}
+                            aria-label={`Set ${b.title} to ${lbl}`}
                             disabled={active || statusBusyId === b.id}
                             onClick={async () => {
+                              const count = b.enrolledCount ?? 0;
+                              const note =
+                                st === "open_now"
+                                  ? b.hasStarted || count > 0
+                                    ? `Start date (${formatDatePK(b.startDate)}) will be kept unchanged.`
+                                    : "Start date will be set to today."
+                                  : st === "enrollment_open"
+                                    ? b.hasStarted || count > 0
+                                      ? "This batch has already started or has confirmed students."
+                                      : `Start date will be ${formatDatePK(b.startDate)}.`
+                                    : "New applications will be paused.";
+                              if (!window.confirm(`Set "${b.title}" to ${lbl}?\n\nConfirmed students: ${count}\n${note}`)) {
+                                return;
+                              }
                               setStatusBusyId(b.id);
                               await save(
                                 () => setBatchStatusFn({ data: { batchId: b.id, status: st } }),
@@ -217,10 +233,12 @@ function BatchesPage() {
                                 queryClient.invalidateQueries({ queryKey: ["classes"] }),
                                 queryClient.invalidateQueries({ queryKey: ["open-batches"] }),
                                 queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+                                queryClient.invalidateQueries({ queryKey: ["outline"] }),
+                                queryClient.invalidateQueries({ queryKey: ["lessons"] }),
                               ]);
                               setStatusBusyId(null);
                             }}
-                            className={`min-h-8 cursor-pointer rounded-lg border px-1.5 text-[11px] font-bold transition disabled:cursor-default ${
+                            className={`min-h-11 cursor-pointer rounded-lg border px-1.5 text-[11px] font-bold transition disabled:cursor-default ${
                               active
                                 ? st === "open_now"
                                   ? "border-emerald-600 bg-emerald-600 text-white"
@@ -368,16 +386,18 @@ function PaymentDialog({ batch, onClose }: { batch: BatchItem; onClose: () => vo
           if (proofError) return;
           setBusy(true);
           const ok = await save(
-            async () =>
-              requestBatchEnrollmentFn({
+            async () => {
+              const uploaded = proof ? await readFile(proof) : null;
+              return requestBatchEnrollmentFn({
                 data: {
                   batchId: batch.id,
                   paymentMethod: method,
                   transactionId: reference,
-                  proofFileName: proof?.name,
-                  proofFileData: proof ? await readFile(proof) : null,
+                  proofFileName: uploaded?.name ?? null,
+                  proofFileData: uploaded?.data ?? null,
                 },
-              }),
+              });
+            },
             batch.hasStarted
               ? "Payment details sent! Batch lectures unlock as soon as the office confirms your payment."
               : `Payment details sent! After confirmation, lectures unlock on ${startText(batch)}.`,

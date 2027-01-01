@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   Link,
@@ -36,12 +36,13 @@ import type { SessionUser } from "@/lib/types";
 
 export const Route = createFileRoute("/_app")({
   beforeLoad: async ({ context }) => {
-    const user = await context.queryClient.ensureQueryData({
+    const user = await context.queryClient.fetchQuery({
       queryKey: ["current-user"],
       queryFn: () => getCurrentUserFn(),
-      staleTime: 5 * 60_000,
+      staleTime: 60_000,
     });
     if (!user) {
+      context.queryClient.removeQueries({ queryKey: ["current-user"] });
       throw redirect({ to: "/login" });
     }
     return { user };
@@ -88,6 +89,16 @@ function AppShellLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
 
+  // Close mobile drawer when resizing to desktop so Radix Dialog never traps focus behind a hidden overlay
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setSidebarOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
   const visibleNav = NAV_ITEMS.filter(
     (item) =>
       (!item.roles || item.roles.includes(user.role)) && (LMS_KEEPS_SCHOOL_RECORDS || !item.schoolRecord),
@@ -96,6 +107,17 @@ function AppShellLayout() {
   async function handleLogout() {
     // A full page load also forgets everything this person has seen
     if (await save(() => logoutFn(), null, "You could not be signed out. Check your internet.")) {
+      try {
+        const prefix = `lms-quiz-${user.id}-`;
+        const toRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(prefix)) toRemove.push(k);
+        }
+        for (const k of toRemove) localStorage.removeItem(k);
+      } catch {
+        // ignore storage errors
+      }
       window.location.assign("/login");
     }
   }
@@ -260,7 +282,7 @@ function AppShellLayout() {
           </div>
         </header>
 
-        <main id="main" className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main id="main" tabIndex={-1} className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto outline-none">
           <Outlet />
         </main>
       </div>

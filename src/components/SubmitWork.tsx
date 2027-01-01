@@ -65,16 +65,18 @@ export function SubmitWork({
         if (fileError) return;
         setBusy(true);
         const ok = await save(
-          async () =>
-            submitAssignmentFn({
+          async () => {
+            const uploaded = file ? await readFile(file) : null;
+            return submitAssignmentFn({
               data: {
                 assignmentId,
                 answerText: answer,
                 submissionUrl: link,
-                fileName: file?.name,
-                fileData: file ? await readFile(file) : null,
+                fileName: uploaded?.name ?? null,
+                fileData: uploaded?.data ?? null,
               },
-            }),
+            });
+          },
           "Your work is handed in.",
           "Your work could not be sent. Please try again.",
         );

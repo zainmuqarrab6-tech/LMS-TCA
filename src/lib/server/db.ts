@@ -558,6 +558,9 @@ async function prepareDatabase(): Promise<void> {
       "SELECT GET_LOCK('tca_lms_prepare', 30) AS acquired",
     );
     lockHeld = Number(lockRows[0]?.["acquired"] ?? 0) === 1;
+    if (!lockHeld) {
+      throw new Error("Database startup lock could not be acquired within 30 seconds.");
+    }
 
     // 1. Fatal schema steps (tables, added columns, enum fixes, numbered schema migrations)
     const statements = schemaSql

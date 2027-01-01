@@ -21,14 +21,22 @@ async function main() {
   try {
     const [rows] = await conn.execute(
       `SELECT id, proof_file_id FROM batch_enrollments
-       WHERE status = 'approved'
+       WHERE status IN ('approved', 'rejected')
          AND reviewed_at IS NOT NULL
          AND reviewed_at < DATE_SUB(NOW(), INTERVAL ? MONTH)
          AND (proof_file_id IS NOT NULL OR proof_file_data IS NOT NULL)`,
       [months],
     );
-    console.log(`[TCA-LMS] Found ${rows.length} payment proof(s) older than ${months} months.`);
-    if (dryRun || rows.length === 0) return;
+    const [orphans] = await conn.execute(
+      `SELECT id FROM stored_files sf
+       WHERE sf.created_at < DATE_SUB(NOW(), INTERVAL 1 DAY)
+         AND NOT EXISTS (SELECT 1 FROM batch_enrollments be WHERE be.proof_file_id = sf.id)
+         AND NOT EXISTS (SELECT 1 FROM assignment_submissions sub WHERE sub.submission_file_id = sf.id)`,
+    );
+    console.log(
+      `[TCA-LMS] Found ${rows.length} old payment proof(s) (older than ${months} months) and ${orphans.length} orphaned stored_files row(s).`,
+    );
+    if (dryRun) return;
 
     for (const r of rows) {
       await conn.execute(
@@ -39,7 +47,10 @@ async function main() {
         await conn.execute("DELETE FROM stored_files WHERE id = ?", [r.proof_file_id]);
       }
     }
-    console.log(`[TCA-LMS] Pruned ${rows.length} old payment proof(s).`);
+    for (const o of orphans) {
+      await conn.execute("DELETE FROM stored_files WHERE id = ?", [o.id]);
+    }
+    console.log(`[TCA-LMS] Pruned ${rows.length} old payment proof(s) and ${orphans.length} orphan(s).`);
   } finally {
     await conn.end();
   }

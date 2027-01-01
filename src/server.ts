@@ -1,6 +1,7 @@
 import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server";
 import type { Register } from "@tanstack/react-router";
 import { warmDatabase } from "./lib/server/db";
+import { handleCourseMaterial } from "./lib/server/course-materials";
 import { handlePublicApi } from "./lib/server/public-api";
 
 if (process.env["NODE_ENV"] !== "test") {
@@ -16,6 +17,9 @@ export default {
     const pathname = new URL(request.url).pathname;
     if (pathname.startsWith("/api/public/")) {
       return handlePublicApi(request);
+    }
+    if (pathname.startsWith("/course-materials/")) {
+      return handleCourseMaterial(request);
     }
     return (fetchHandler as (...a: unknown[]) => unknown)(request, ...args);
   },

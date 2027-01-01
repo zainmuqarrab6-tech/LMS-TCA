@@ -4,7 +4,7 @@ import * as input from "../input";
 import { NOT_PAID } from "../types";
 import { hashPassword } from "./password";
 import { dbExec, dbQuery, transaction } from "./db";
-import { countOnce, tooOften } from "./limits";
+import { countOnceDb, tooOftenDb } from "./limits";
 import { formatPaymentInstructions, getPaymentSettings } from "./payment-settings";
 
 const ALLOWED_ORIGINS = new Set([
@@ -157,9 +157,36 @@ export async function handlePublicApi(request: Request): Promise<Response> {
       if (length > MAX_BODY_BYTES) {
         return jsonResponse(request, { ok: false, error: "Request payload is too large (max 4 MB file)." }, 413);
       }
-      const rawText = await request.text();
-      if (rawText.length > MAX_BODY_BYTES) {
-        return jsonResponse(request, { ok: false, error: "Request payload is too large (max 4 MB file)." }, 413);
+      let rawText: string;
+      try {
+        const reader = request.body?.getReader();
+        if (!reader) {
+          rawText = "";
+        } else {
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              total += value.byteLength;
+              if (total > MAX_BODY_BYTES) {
+                await reader.cancel();
+                return jsonResponse(request, { ok: false, error: "Request payload is too large (max 4 MB file)." }, 413);
+              }
+              chunks.push(value);
+            }
+          }
+          const merged = new Uint8Array(total);
+          let offset = 0;
+          for (const c of chunks) {
+            merged.set(c, offset);
+            offset += c.byteLength;
+          }
+          rawText = new TextDecoder().decode(merged);
+        }
+      } catch {
+        return jsonResponse(request, { ok: false, error: "Could not read request body." }, 400);
       }
 
       let data: Record<string, unknown>;
@@ -174,14 +201,14 @@ export async function handlePublicApi(request: Request): Promise<Response> {
       }
 
       const key = `pub-enroll|${clientIp(request)}`;
-      if (tooOften(key, 30)) {
+      if (await tooOftenDb(key, 30)) {
         return jsonResponse(
           request,
           { ok: false, error: "Too many applications from this device. Please try again in 15 minutes." },
           429,
         );
       }
-      countOnce(key);
+      await countOnceDb(key);
 
       const batchId = input.id(data["batchId"], "a batch");
       const name = input.text(data["name"], "student full name", 120);
@@ -266,12 +293,16 @@ export async function handlePublicApi(request: Request): Promise<Response> {
           return enr.applicationNo;
         });
       } catch (err) {
-        if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
+        const sqlErr = err as { code?: string; sqlMessage?: string };
+        if (sqlErr.code === "ER_DUP_ENTRY") {
+          const isEmail = /email/i.test(sqlErr.sqlMessage || "");
           return jsonResponse(
             request,
             {
               ok: false,
-              error: "This email already has an LMS account. Please sign in on LMS to enroll in another batch.",
+              error: isEmail
+                ? "Could not complete registration with these details. If you already have an account, please sign in."
+                : "A duplicate entry prevented saving this application. Please try again.",
             },
             409,
           );
@@ -305,10 +336,10 @@ export async function handlePublicApi(request: Request): Promise<Response> {
 
     if (path === "/api/public/application-status" && request.method === "GET") {
       const key = `pub-status|${clientIp(request)}`;
-      if (tooOften(key, 60)) {
+      if (await tooOftenDb(key, 60)) {
         return jsonResponse(request, { ok: false, error: "Too many checks. Please wait a few minutes." }, 429);
       }
-      countOnce(key);
+      await countOnceDb(key);
 
       const appNo = (url.searchParams.get("appNo") || "").trim().toUpperCase();
       const contact = (url.searchParams.get("contact") || "").trim().toLowerCase();

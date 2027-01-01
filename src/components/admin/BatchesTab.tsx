@@ -27,6 +27,8 @@ export function BatchesTab() {
       queryClient.invalidateQueries({ queryKey: ["open-batches"] }),
       queryClient.invalidateQueries({ queryKey: ["coming-soon-courses"] }),
       queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+      queryClient.invalidateQueries({ queryKey: ["outline"] }),
+      queryClient.invalidateQueries({ queryKey: ["lessons"] }),
     ]);
 
   const all = batches.data ?? [];
@@ -34,6 +36,24 @@ export function BatchesTab() {
 
   async function handleStatus(b: BatchItem, next: CourseLaunchStatus) {
     if (batchLaunchState(b) === next) return;
+    const count = b.enrolledCount ?? 0;
+    const dateNote =
+      next === "open_now"
+        ? b.hasStarted || count > 0
+          ? `Start date (${formatDatePK(b.startDate)}) will be kept unchanged.`
+          : "Start date will be set to today."
+        : next === "enrollment_open"
+          ? b.hasStarted || count > 0
+            ? "This batch has already started or has confirmed students."
+            : `Start date will be ${b.startDate}.`
+          : "New applications will be paused.";
+    if (
+      !window.confirm(
+        `Set "${b.title}" to ${STATUS_META[next].label}?\n\nConfirmed students: ${count}\n${dateNote}`,
+      )
+    ) {
+      return;
+    }
     setBusyId(b.id);
     const ok = await save(
       () => setBatchStatusFn({ data: { batchId: b.id, status: next } }),
@@ -143,10 +163,12 @@ export function BatchesTab() {
                     <button
                       key={opt}
                       type="button"
+                      aria-pressed={st === opt}
+                      aria-label={`Set ${b.title} to ${STATUS_META[opt].label}`}
                       disabled={st === opt || busyId === b.id}
                       onClick={() => void handleStatus(b, opt)}
                       className={cn(
-                        "min-h-8 cursor-pointer rounded-lg border px-3 text-xs font-bold transition disabled:cursor-default",
+                        "min-h-11 cursor-pointer rounded-lg border px-3 text-xs font-bold transition disabled:cursor-default",
                         st === opt
                           ? STATUS_META[opt].activeCls
                           : "border-border bg-white text-slate-600 hover:bg-slate-100",

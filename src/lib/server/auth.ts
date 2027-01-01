@@ -5,13 +5,18 @@ import { dbQuery } from "./db";
 
 export { hashPassword, verifyPassword } from "./password";
 
-const SESSION_COOKIE = "tca_lms_session";
+export const SESSION_COOKIE = "tca_lms_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+function isNonProd(): boolean {
+  const env = process.env["NODE_ENV"];
+  return env === "development" || env === "test";
+}
 
 function getSecret(): string {
   const secret = process.env["JWT_SECRET"];
   if (!secret) {
-    if (process.env["NODE_ENV"] === "production") {
+    if (!isNonProd()) {
       throw new Error("JWT_SECRET environment variable is required in production.");
     }
     return "tca-lms-local-dev-only-secret";
@@ -65,7 +70,7 @@ export function setSessionCookie(userId: number, passwordHash: string) {
     sameSite: "lax",
     path: "/",
     maxAge: SESSION_TTL_SECONDS,
-    secure: process.env["NODE_ENV"] === "production",
+    secure: !isNonProd(),
   });
 }
 
@@ -76,7 +81,10 @@ export function clearSessionCookie() {
 export async function getSessionUser(): Promise<SessionUser | null> {
   const token = getCookie(SESSION_COOKIE);
   if (!token) return null;
+  return getSessionUserFromToken(token);
+}
 
+export async function getSessionUserFromToken(token: string): Promise<SessionUser | null> {
   const verified = verifyToken(token);
   if (!verified) return null;
 

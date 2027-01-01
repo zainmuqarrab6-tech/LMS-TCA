@@ -14,6 +14,13 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function maskCnic(cnic: string | null | undefined): string | null {
+  if (!cnic) return null;
+  const digits = cnic.replace(/\D/g, "");
+  if (digits.length < 4) return "****";
+  return `*****-****${digits.slice(-4, -1)}-${digits.slice(-1)}`;
+}
+
 export function isSmtpConfigured(): boolean {
   if (process.env["NODE_ENV"] === "test") return false;
   return Boolean(process.env["SMTP_USER"]?.trim() && process.env["SMTP_PASS"]?.trim());
@@ -31,7 +38,7 @@ export function buildReceiptEmailText(r: OfficialFeeReceipt): string {
     `Confirmed On: ${formatDateTimePK(r.issuedAt)}`,
     "",
     `Student Name: ${r.studentName}${r.fatherName ? ` S/D/O ${r.fatherName}` : ""}`,
-    r.cnic ? `CNIC / B-Form: ${r.cnic}` : null,
+    r.cnic ? `CNIC / B-Form: ${maskCnic(r.cnic)}` : null,
     r.studentPhone ? `Phone / WhatsApp: ${r.studentPhone}` : null,
     `Email: ${r.studentEmail}`,
     "",
@@ -96,7 +103,7 @@ export function buildReceiptEmailHtml(r: OfficialFeeReceipt): string {
           ${row("Application No", r.applicationNo)}
           ${row("Confirmed On", formatDateTimePK(r.issuedAt))}
           ${row("Student Name", r.fatherName ? `${r.studentName} S/D/O ${r.fatherName}` : r.studentName)}
-          ${row("CNIC / B-Form", r.cnic)}
+          ${row("CNIC / B-Form", maskCnic(r.cnic))}
           ${row("Phone / WhatsApp", r.studentPhone)}
           ${row("Course", r.courseName)}
           ${row("Batch", r.batchTitle)}

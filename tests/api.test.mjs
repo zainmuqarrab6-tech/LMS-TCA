@@ -956,16 +956,20 @@ test("H1: quiz resume exposes startedAt/secondsLeft and saves recovered answers 
   assert.ok(item.startedAt);
   assert.ok(item.secondsLeft > 0);
 
-  // Backdate quiz_starts so time has expired, then send savedAnswers in startQuizFn
+  // Save answers on the server while the clock is still running
+  await as("s1", "saveQuizProgressFn", { quizId, answers: { [questionId]: "B" } });
+
+  // Backdate quiz_starts so time has expired; any browser-sent savedAnswers must be ignored
   await db.execute(
     "UPDATE quiz_starts SET started_at = DATE_SUB(NOW(), INTERVAL 10 MINUTE) WHERE quiz_id = ? AND student_id = ?",
     [quizId, ids.s1],
   );
   const expired = await as("s1", "startQuizFn", {
     quizId,
-    savedAnswers: { [questionId]: "B" },
+    savedAnswers: { [questionId]: "A" },
   });
   assert.equal(expired.timeOver, true);
+  assert.equal(expired.hadAnswers, true);
   assert.equal(expired.score, 2);
   assert.equal(expired.totalMarks, 2);
 });

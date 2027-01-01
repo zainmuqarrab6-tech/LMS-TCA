@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { BookOpen, GraduationCap, ShieldCheck, Users, ArrowRight, Eye, EyeOff } from "lucide-react";
 import { getCurrentUserFn, loginFn } from "@/lib/auth-fns";
@@ -16,6 +17,7 @@ export const Route = createFileRoute("/login")({
 
 function LoginPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
@@ -35,6 +37,7 @@ function LoginPage() {
         setError(res.error);
         return;
       }
+      queryClient.removeQueries({ queryKey: ["current-user"] });
       toast.success(`Welcome back, ${res.name}!`);
       await navigate({ to: "/dashboard" });
     } catch {

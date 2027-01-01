@@ -10,6 +10,15 @@ async function hasIndex(conn: mysql.PoolConnection, table: string, indexName: st
   return rows.length > 0;
 }
 
+async function hasColumn(conn: mysql.PoolConnection, table: string, columnName: string): Promise<boolean> {
+  const [rows] = await conn.query<mysql.RowDataPacket[]>(
+    `SELECT 1 FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1`,
+    [table, columnName],
+  );
+  return rows.length > 0;
+}
+
 async function hasForeignKey(conn: mysql.PoolConnection, table: string, fkName: string): Promise<boolean> {
   const [rows] = await conn.query<mysql.RowDataPacket[]>(
     `SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
@@ -49,11 +58,18 @@ async function deduplicateColumn(
     // Keep the earliest row; renumber subsequent duplicates from their unique primary key id
     for (let i = 1; i < rows.length; i += 1) {
       const id = Number(rows[i]!["id"]);
-      await conn.execute(
-        `UPDATE ${table} SET ${col} = CONCAT(?, '-', YEAR(COALESCE(created_at, NOW())), '-', LPAD(id, 4, '0')) WHERE id = ?`,
+      const [candidateRows] = await conn.query<mysql.RowDataPacket[]>(
+        `SELECT CONCAT(?, '-', YEAR(COALESCE(created_at, NOW())), '-', LPAD(id, 4, '0')) AS candidate FROM ${table} WHERE id = ?`,
         [prefix, id],
       );
-      log("warn", "migration.dedup", `Renumbered duplicate ${table}.${col}`, { id, oldValue: val });
+      const base = String(candidateRows[0]?.["candidate"] ?? `${prefix}-${id}`);
+      const [taken] = await conn.query<mysql.RowDataPacket[]>(
+        `SELECT 1 FROM ${table} WHERE ${col} = ? AND id <> ? LIMIT 1`,
+        [base, id],
+      );
+      const nextVal = taken.length > 0 ? `${base}-D${id}` : base;
+      await conn.execute(`UPDATE ${table} SET ${col} = ? WHERE id = ?`, [nextVal, id]);
+      log("warn", "migration.dedup", `Renumbered duplicate ${table}.${col}`, { id, oldValue: val, newValue: nextVal });
     }
   }
 }
@@ -78,15 +94,21 @@ export async function applySchemaMigrations(conn: mysql.PoolConnection): Promise
 
   // 002: Unique keys for application_no and receipt_no (dedup first if needed)
   if (!(await isApplied(conn, "002_enrollment_unique_and_email"))) {
-    if (!(await hasIndex(conn, "batch_enrollments", "uq_be_app_no"))) {
-      await deduplicateColumn(conn, "batch_enrollments", "application_no", "TCA");
-      await conn.query("ALTER TABLE batch_enrollments ADD UNIQUE KEY uq_be_app_no (application_no)");
+    try {
+      if (!(await hasIndex(conn, "batch_enrollments", "uq_be_app_no"))) {
+        await deduplicateColumn(conn, "batch_enrollments", "application_no", "TCA");
+        await conn.query("ALTER TABLE batch_enrollments ADD UNIQUE KEY uq_be_app_no (application_no)");
+      }
+      if (!(await hasIndex(conn, "batch_enrollments", "uq_be_receipt_no"))) {
+        await deduplicateColumn(conn, "batch_enrollments", "receipt_no", "TCA-RCP");
+        await conn.query("ALTER TABLE batch_enrollments ADD UNIQUE KEY uq_be_receipt_no (receipt_no)");
+      }
+      await markApplied(conn, "002_enrollment_unique_and_email");
+    } catch (err) {
+      log("error", "migration.002_failed", "Could not apply unique keys in 002; leaving unmarked for retry", {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-    if (!(await hasIndex(conn, "batch_enrollments", "uq_be_receipt_no"))) {
-      await deduplicateColumn(conn, "batch_enrollments", "receipt_no", "TCA-RCP");
-      await conn.query("ALTER TABLE batch_enrollments ADD UNIQUE KEY uq_be_receipt_no (receipt_no)");
-    }
-    await markApplied(conn, "002_enrollment_unique_and_email");
   }
 
   // 003: Missing indexes and foreign keys
@@ -149,5 +171,25 @@ export async function applySchemaMigrations(conn: mysql.PoolConnection): Promise
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await markApplied(conn, "004_stored_files");
+  }
+
+  // 005: Server-side in-progress quiz answers (prevents timer bypass via client savedAnswers)
+  if (!(await isApplied(conn, "005_quiz_starts_answers"))) {
+    if (!(await hasColumn(conn, "quiz_starts", "answers_json"))) {
+      await conn.query("ALTER TABLE quiz_starts ADD COLUMN answers_json TEXT NULL");
+    }
+    await markApplied(conn, "005_quiz_starts_answers");
+  }
+
+  // 006: MySQL-backed rate limits table
+  if (!(await isApplied(conn, "006_rate_limits"))) {
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS rate_limits (
+        rate_key VARCHAR(220) PRIMARY KEY,
+        hit_count INT NOT NULL DEFAULT 1,
+        window_start DATETIME NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await markApplied(conn, "006_rate_limits");
   }
 }

@@ -35,6 +35,16 @@ export default defineConfig(({ command, mode }) => {
         nitro({
           preset: process.env["NITRO_PRESET"] || "node-server",
           compressPublicAssets: true,
+          routeRules: {
+            "/**": {
+              headers: {
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+              },
+            },
+          },
         }),
       viteReact(),
     ].filter(Boolean),

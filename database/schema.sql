@@ -250,6 +250,7 @@ CREATE TABLE IF NOT EXISTS quiz_starts (
   quiz_id INT NOT NULL,
   student_id INT NOT NULL,
   started_at DATETIME NOT NULL,
+  answers_json TEXT NULL,
   UNIQUE KEY uq_quiz_start (quiz_id, student_id),
   CONSTRAINT fk_qs_quiz FOREIGN KEY (quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE,
   CONSTRAINT fk_qs_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
@@ -373,6 +374,13 @@ CREATE TABLE IF NOT EXISTS live_messages (
 CREATE TABLE IF NOT EXISTS app_migrations (
   name VARCHAR(120) PRIMARY KEY,
   applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Shared rate limits (survive restarts and work across multiple Node workers)
+CREATE TABLE IF NOT EXISTS rate_limits (
+  rate_key VARCHAR(220) PRIMARY KEY,
+  hit_count INT NOT NULL DEFAULT 1,
+  window_start DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS payment_settings (

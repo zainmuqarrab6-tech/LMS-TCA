@@ -103,6 +103,14 @@ export async function createEnrollment(
   let enrollmentId = 0;
 
   if (opts.allowReapply) {
+    const [prev] = await dbQuery<{ id: number; proof_file_id: number | null }>(
+      `SELECT id, proof_file_id FROM batch_enrollments
+       WHERE batch_id = ? AND student_id = ?
+         AND (status = 'rejected' OR (status = 'pending' AND payment_method = ?))
+       LIMIT 1`,
+      [opts.batchId, opts.studentId, NOT_PAID],
+      tx,
+    );
     const again = await dbExec(
       `UPDATE batch_enrollments
        SET payment_method = ?, transaction_id = ?, amount_paid = ?, payment_confirmed = ?,
@@ -129,6 +137,9 @@ export async function createEnrollment(
       tx,
     );
     if (again.affectedRows > 0) {
+      if (prev?.proof_file_id && prev.proof_file_id !== proofFileId) {
+        await dbExec("DELETE FROM stored_files WHERE id = ?", [prev.proof_file_id], tx);
+      }
       const [existing] = await dbQuery<{ id: number }>(
         "SELECT id FROM batch_enrollments WHERE batch_id = ? AND student_id = ? LIMIT 1",
         [opts.batchId, opts.studentId],

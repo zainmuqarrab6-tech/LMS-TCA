@@ -951,13 +951,16 @@ export const submitAssignmentFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const user = await requireRole(["student"]);
     const assignmentId = input.id(data.assignmentId, "the assignment");
-    const [assignment] = await dbQuery<{ subject_id: number; week_id: number | null }>(
-      "SELECT subject_id, week_id FROM assignments WHERE id = ?",
+    const [assignment] = await dbQuery<{ subject_id: number; week_id: number | null; due_date: string | null }>(
+      "SELECT subject_id, week_id, due_date FROM assignments WHERE id = ?",
       [assignmentId],
     );
     if (!assignment) throw new Error("This assignment was not found.");
     const week = await requireOpenSubject(user.id, assignment.subject_id, assignment.week_id);
     if (week.over) throw new Error("This week is over, so its assignment is closed.");
+    if (!assignment.week_id && assignment.due_date && String(assignment.due_date).slice(0, 10) < todayPK()) {
+      throw new Error("The deadline for this assignment has passed.");
+    }
 
     const link = input.webLink(data.submissionUrl, "The link");
     const answer = input.optionalText(data.answerText, "The answer", 20_000);
@@ -967,6 +970,13 @@ export const submitAssignmentFn = createServerFn({ method: "POST" })
     // What is left empty keeps what was handed in before. Marked work is final.
     await transaction(async (tx) => {
       const fileId = file ? await saveStoredFile(file, tx) : null;
+      const [prevSub] = fileId
+        ? await dbQuery<{ submission_file_id: number | null }>(
+            "SELECT submission_file_id FROM assignment_submissions WHERE assignment_id = ? AND student_id = ? AND status = 'submitted' LIMIT 1",
+            [assignmentId, user.id],
+            tx,
+          )
+        : [undefined];
       const res = await dbExec(
         `UPDATE assignment_submissions
          SET submission_url = COALESCE(?, submission_url), answer_text = COALESCE(?, answer_text),
@@ -979,7 +989,12 @@ export const submitAssignmentFn = createServerFn({ method: "POST" })
         [link, answer, fileId, file?.name ?? null, file?.mime ?? null, fileId, assignmentId, user.id],
         tx,
       );
-      if (res.affectedRows > 0) return;
+      if (res.affectedRows > 0) {
+        if (fileId && prevSub?.submission_file_id && prevSub.submission_file_id !== fileId) {
+          await dbExec("DELETE FROM stored_files WHERE id = ?", [prevSub.submission_file_id], tx);
+        }
+        return;
+      }
       try {
         await dbExec(
           `INSERT INTO assignment_submissions
@@ -1366,14 +1381,39 @@ async function saveAttempt(quizId: number, studentId: number, answers: Record<st
   return { score, totalMarks };
 }
 
+/** Saves a student's in-progress quiz answers on the server while the clock is still running. */
+export const saveQuizProgressFn = createServerFn({ method: "POST" })
+  .validator((data: { quizId: number; answers: Record<string, Option> }) => data)
+  .handler(async ({ data }) => {
+    const user = await requireRole(["student"]);
+    const quizId = input.id(data.quizId, "the quiz");
+    const quiz = await openQuiz(user.id, quizId);
+    const used = await secondsUsed(quizId, user.id);
+    if (used === null) throw new Error("Please open the quiz first.");
+    if (used > Number(quiz.time_limit_minutes) * 60 + GRACE_SECONDS) {
+      throw new Error("The time for this quiz is over.");
+    }
+    const clean: Record<string, Option> = {};
+    if (data.answers && typeof data.answers === "object") {
+      for (const [k, v] of Object.entries(data.answers)) {
+        if (/^\d+$/.test(k) && OPTIONS.includes(v)) clean[k] = v;
+      }
+    }
+    await dbExec(
+      "UPDATE quiz_starts SET answers_json = ? WHERE quiz_id = ? AND student_id = ?",
+      [JSON.stringify(clean).slice(0, 20_000), quizId, user.id],
+    );
+    return { ok: true };
+  });
+
 /** Opens or resumes the quiz. The clock starts once and keeps running if the page is closed. */
 export const startQuizFn = createServerFn({ method: "POST" })
-  .validator((data: { quizId: number; savedAnswers?: Record<string, Option> }) => data)
+  .validator((data: { quizId: number }) => data)
   .handler(
     async ({
       data,
     }): Promise<
-      | { timeOver: true; score: number; totalMarks: number }
+      | { timeOver: true; score: number; totalMarks: number; hadAnswers: boolean }
       | { timeOver: false; secondsLeft: number; questions: QuizQuestion[] }
     > => {
       const user = await requireRole(["student"]);
@@ -1385,11 +1425,27 @@ export const startQuizFn = createServerFn({ method: "POST" })
       ]);
       const secondsLeft = Number(quiz.time_limit_minutes) * 60 - ((await secondsUsed(quizId, user.id)) ?? 0);
       if (secondsLeft <= 0) {
-        // Save any answers recovered from the student's browser instead of forcing zero.
-        const fallbackAnswers =
-          data.savedAnswers && typeof data.savedAnswers === "object" ? data.savedAnswers : {};
-        const saved = await saveAttempt(quizId, user.id, fallbackAnswers);
-        return { timeOver: true, score: saved.score, totalMarks: saved.totalMarks };
+        // Grade only the server-saved copy; ignore anything the browser might send.
+        const [start] = await dbQuery<{ answers_json: string | null }>(
+          "SELECT answers_json FROM quiz_starts WHERE quiz_id = ? AND student_id = ?",
+          [quizId, user.id],
+        );
+        let serverAnswers: Record<string, Option> = {};
+        if (start?.answers_json) {
+          try {
+            const parsed = JSON.parse(start.answers_json);
+            if (parsed && typeof parsed === "object") serverAnswers = parsed as Record<string, Option>;
+          } catch {
+            serverAnswers = {};
+          }
+        }
+        const saved = await saveAttempt(quizId, user.id, serverAnswers);
+        return {
+          timeOver: true,
+          score: saved.score,
+          totalMarks: saved.totalMarks,
+          hadAnswers: Object.keys(serverAnswers).length > 0,
+        };
       }
       const rows = await dbQuery<{
         id: number;

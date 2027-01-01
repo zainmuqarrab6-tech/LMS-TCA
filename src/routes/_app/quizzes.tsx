@@ -12,6 +12,7 @@ import {
   getQuizAttemptsFn,
   getQuizzesFn,
   getSubjectsFn,
+  saveQuizProgressFn,
   startQuizFn,
   submitQuizAttemptFn,
 } from "@/lib/lms-fns";
@@ -60,29 +61,20 @@ function QuizzesPage() {
       return;
     }
     const key = `lms-quiz-${user.id}-${quiz.id}`;
-    let savedAnswers: Answers | undefined;
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Answers;
-        if (parsed && typeof parsed === "object") savedAnswers = parsed;
-      }
-    } catch {
-      // ignore corrupted storage
-    }
 
     setStarting(true);
     await save(
       async () => {
-        const res = await startQuizFn({
-          data: { quizId: quiz.id, ...(savedAnswers ? { savedAnswers } : {}) },
-        });
+        const res = await startQuizFn({ data: { quizId: quiz.id } });
         if (res.timeOver) {
           localStorage.removeItem(key);
           await reload();
-          toast.info(`Quiz time ended. Your saved answers were submitted: ${res.score} / ${res.totalMarks}`, {
-            duration: 8000,
-          });
+          toast.info(
+            res.hadAnswers
+              ? `Quiz time ended. Your saved answers were submitted: ${res.score} / ${res.totalMarks}`
+              : `Quiz time ended. No answers were saved: ${res.score} / ${res.totalMarks}`,
+            { duration: 8000 },
+          );
           return;
         }
         setRunning({ quiz, questions: res.questions, deadline: Date.now() + res.secondsLeft * 1000 });
@@ -217,9 +209,16 @@ function QuizRun({
   const [failed, setFailed] = useState("");
   const sent = useRef(false);
   const latest = useRef(answers);
+  const syncTimer = useRef<number | null>(null);
   const secondsLeft = Math.max(0, Math.ceil((deadline - now) / 1000));
   const [liveNotice, setLiveNotice] = useState("");
   const announcedRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    return () => {
+      if (syncTimer.current !== null) window.clearTimeout(syncTimer.current);
+    };
+  }, []);
 
   useBlocker({
     shouldBlockFn: () =>
@@ -248,11 +247,21 @@ function QuizRun({
     } catch {
       // private mode: the answers stay on the page
     }
+    if (syncTimer.current !== null) window.clearTimeout(syncTimer.current);
+    syncTimer.current = window.setTimeout(() => {
+      if (!sent.current) {
+        void saveQuizProgressFn({ data: { quizId: quiz.id, answers: latest.current } }).catch(() => {});
+      }
+    }, 1000);
   }
 
   async function submit() {
     if (sent.current) return;
     sent.current = true;
+    if (syncTimer.current !== null) {
+      window.clearTimeout(syncTimer.current);
+      syncTimer.current = null;
+    }
     setSending(true);
     setFailed("");
     try {

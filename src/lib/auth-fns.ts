@@ -14,7 +14,7 @@ import {
   setSessionCookie,
   verifyPassword,
 } from "./server/auth";
-import { countOnce, forget, tooOften } from "./server/limits";
+import { countOnceDb, forgetDb, tooOftenDb } from "./server/limits";
 import { announcementScope } from "./server/announcements";
 import { log } from "./server/logger";
 
@@ -24,6 +24,9 @@ export const getCurrentUserFn = createServerFn({ method: "GET" }).handler(
       return await getSessionUser();
     } catch (err) {
       log("error", "auth.currentUser", err);
+      if (err instanceof Error && (err.name === "DbError" || err.message === "DB_NOT_READY")) {
+        throw err;
+      }
       return null;
     }
   },
@@ -38,9 +41,14 @@ export const loginFn = createServerFn({ method: "POST" })
     const password = String(data.password || "").slice(0, 200);
     if (!email || !password) return { ok: false, error: "Please enter both email and password." };
 
-    const address = (getRequestHeader("x-forwarded-for") || "").split(",")[0]!.trim();
+    const forwarded = (getRequestHeader("x-forwarded-for") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const address =
+      forwarded[forwarded.length - 1] || (getRequestHeader("x-real-ip") || "").trim() || "unknown";
     const pairKey = `${email}|${address}`;
-    if (tooOften(pairKey, 8) || tooOften(email, 40)) {
+    if ((await tooOftenDb(pairKey, 8)) || (await tooOftenDb(email, 40))) {
       return { ok: false, error: "Too many wrong tries. Please wait 15 minutes and try again." };
     }
 
@@ -53,15 +61,16 @@ export const loginFn = createServerFn({ method: "POST" })
       unknownUserHash ||= hashPassword("nobody");
       const correct = verifyPassword(password, user?.password_hash ?? unknownUserHash);
       if (!user || !user.is_active || !correct) {
-        countOnce(pairKey);
-        countOnce(email);
+        await countOnceDb(pairKey);
+        await countOnceDb(email);
         return { ok: false, error: "Invalid email or password." };
       }
-      if (process.env["NODE_ENV"] === "production" && input.PUBLISHED_PASSWORDS.includes(password)) {
+      const isNonProd = process.env["NODE_ENV"] === "development" || process.env["NODE_ENV"] === "test";
+      if (!isNonProd && input.PUBLISHED_PASSWORDS.includes(password)) {
         return { ok: false, error: "This is an old demo password. Please ask the office for a new one." };
       }
-      forget(pairKey);
-      forget(email);
+      await forgetDb(pairKey);
+      await forgetDb(email);
       setSessionCookie(user.id, user.password_hash);
       return { ok: true, name: user.name };
     } catch (err) {

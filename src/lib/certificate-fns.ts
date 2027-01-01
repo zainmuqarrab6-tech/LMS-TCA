@@ -146,7 +146,11 @@ export const issueCertificateFn = createServerFn({ method: "POST" })
         }
       });
     } catch (err) {
-      if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
+      const sqlErr = err as { code?: string; sqlMessage?: string };
+      if (sqlErr.code === "ER_DUP_ENTRY") {
+        if (/uq_cert_batch_student/i.test(sqlErr.sqlMessage || "")) {
+          throw new Error("A certificate has already been issued to this student for this batch.");
+        }
         throw new Error("This certificate number is already assigned to another student.");
       }
       throw err;

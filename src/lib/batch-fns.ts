@@ -329,16 +329,34 @@ export const setBatchStatusFn = createServerFn({ method: "POST" })
       class_id: number;
       start_date: string;
       end_date: string | null;
-    }>("SELECT id, class_id, start_date, end_date FROM batches WHERE id = ?", [batchId]);
+      started: number;
+      enrolled: number;
+      other_batches: number;
+    }>(
+      `SELECT b.id, b.class_id, b.start_date, b.end_date,
+              TIMESTAMP(b.start_date, b.start_time) <= NOW() AS started,
+              (SELECT COUNT(*) FROM batch_enrollments be WHERE be.batch_id = b.id AND be.status = 'approved') AS enrolled,
+              (SELECT COUNT(*) FROM batches b2 WHERE b2.class_id = b.class_id AND b2.id <> b.id) AS other_batches
+       FROM batches b WHERE b.id = ?`,
+      [batchId],
+    );
     if (!batch) throw new Error("This batch was not found.");
 
     const today = todayPK();
+    const running = Number(batch.started) === 1 || Number(batch.enrolled) > 0;
+    const onlyBatch = Number(batch.other_batches) === 0;
+
     if (status === "coming_soon") {
       await dbExec("UPDATE batches SET is_active = 0 WHERE id = ?", [batchId]);
       return { ok: true, status, startDate: batch.start_date, endDate: batch.end_date };
     }
 
     if (status === "open_now") {
+      if (running) {
+        // Never move the start date of a running batch or one with confirmed students
+        await dbExec("UPDATE batches SET is_active = 1 WHERE id = ?", [batchId]);
+        return { ok: true, status, startDate: batch.start_date, endDate: batch.end_date };
+      }
       const nextEnd = !batch.end_date || batch.end_date <= today ? sessionEnd(today, 3) : batch.end_date;
       await transaction(async (tx) => {
         await dbExec(
@@ -346,16 +364,21 @@ export const setBatchStatusFn = createServerFn({ method: "POST" })
           [today, nextEnd, batchId],
           tx,
         );
-        await dbExec(
-          "UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?",
-          [today, nextEnd, batch.class_id],
-          tx,
-        );
+        if (onlyBatch) {
+          await dbExec(
+            "UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?",
+            [today, nextEnd, batch.class_id],
+            tx,
+          );
+        }
       });
       return { ok: true, status, startDate: today, endDate: nextEnd };
     }
 
     // status === "enrollment_open"
+    if (running) {
+      throw new Error("This batch has already started or has students. Create a new batch instead.");
+    }
     const targetStart = data.startDate
       ? input.date(data.startDate, "Start date")
       : batch.start_date > today
@@ -370,16 +393,18 @@ export const setBatchStatusFn = createServerFn({ method: "POST" })
         [targetStart, targetTime, targetEnd, batchId],
         tx,
       );
-      await dbExec(
-        "UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?",
-        [targetStart, targetEnd, batch.class_id],
-        tx,
-      );
+      if (onlyBatch) {
+        await dbExec(
+          "UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?",
+          [targetStart, targetEnd, batch.class_id],
+          tx,
+        );
+      }
     });
     return { ok: true, status, startDate: targetStart, endDate: targetEnd };
   });
 
-/** Direct 3-state course control from Admin Courses tab; auto-creates Batch 1 when opening a course with no batch. */
+/** Direct 3-state course control from Admin Courses tab; auto-creates a new batch when none exists or the latest ended. */
 export const setCourseStatusFn = createServerFn({ method: "POST" })
   .validator(
     (data: {
@@ -406,12 +431,25 @@ export const setCourseStatusFn = createServerFn({ method: "POST" })
       id: number;
       start_date: string;
       end_date: string | null;
-    }>("SELECT id, start_date, end_date FROM batches WHERE class_id = ? ORDER BY is_active DESC, id DESC LIMIT 1", [
-      classId,
-    ]);
+      started: number;
+      enrolled: number;
+      batch_count: number;
+    }>(
+      `SELECT b.id, b.start_date, b.end_date,
+              TIMESTAMP(b.start_date, b.start_time) <= NOW() AS started,
+              (SELECT COUNT(*) FROM batch_enrollments be WHERE be.batch_id = b.id AND be.status = 'approved') AS enrolled,
+              (SELECT COUNT(*) FROM batches b2 WHERE b2.class_id = b.class_id) AS batch_count
+       FROM batches b
+       WHERE b.class_id = ?
+       ORDER BY b.id DESC LIMIT 1`,
+      [classId],
+    );
 
     const today = todayPK();
-    if (!latest) {
+    const latestEnded = Boolean(latest?.end_date && latest.end_date < today);
+
+    if (!latest || latestEnded) {
+      const nextNum = latest ? Number(latest.batch_count) + 1 : 1;
       const startDate =
         status === "open_now"
           ? today
@@ -427,23 +465,32 @@ export const setCourseStatusFn = createServerFn({ method: "POST" })
           `INSERT INTO batches (title, class_id, fee_amount, fee_period, start_date, start_time, end_date, description, payment_instructions, is_active)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)`,
           [
-            `Batch 1 — ${course.name}`,
+            `Batch ${nextNum} — ${course.name}`,
             classId,
             feeAmount,
             feePeriod,
             startDate,
             startTime,
             endDate,
-            `${course.name} — Batch 1`,
+            `${course.name} — Batch ${nextNum}`,
           ],
           tx,
         );
-        await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [startDate, endDate, classId], tx);
+        if (!latest) {
+          await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [startDate, endDate, classId], tx);
+        }
       });
       return { ok: true, status, startDate, endDate };
     }
 
+    const running = Number(latest.started) === 1 || Number(latest.enrolled) > 0;
+    const onlyBatch = Number(latest.batch_count) === 1;
+
     if (status === "open_now") {
+      if (running) {
+        await dbExec("UPDATE batches SET is_active = 1 WHERE id = ?", [latest.id]);
+        return { ok: true, status, startDate: latest.start_date, endDate: latest.end_date };
+      }
       const nextEnd = !latest.end_date || latest.end_date <= today ? sessionEnd(today, 3) : latest.end_date;
       await transaction(async (tx) => {
         await dbExec(
@@ -451,11 +498,16 @@ export const setCourseStatusFn = createServerFn({ method: "POST" })
           [today, nextEnd, latest.id],
           tx,
         );
-        await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [today, nextEnd, classId], tx);
+        if (onlyBatch) {
+          await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [today, nextEnd, classId], tx);
+        }
       });
       return { ok: true, status, startDate: today, endDate: nextEnd };
     }
 
+    if (running) {
+      throw new Error("The latest batch has already started or has students. Create a new batch instead.");
+    }
     const targetStart = data.startDate
       ? input.date(data.startDate, "Start date")
       : latest.start_date > today
@@ -468,7 +520,9 @@ export const setCourseStatusFn = createServerFn({ method: "POST" })
         [targetStart, targetEnd, latest.id],
         tx,
       );
-      await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [targetStart, targetEnd, classId], tx);
+      if (onlyBatch) {
+        await dbExec("UPDATE classes SET start_date = ?, end_date = ? WHERE id = ?", [targetStart, targetEnd, classId], tx);
+      }
     });
     return { ok: true, status, startDate: targetStart, endDate: targetEnd };
   });
@@ -712,6 +766,11 @@ export const reverseBatchEnrollmentFn = createServerFn({ method: "POST" })
           row.class_id,
         ], tx);
       }
+      await dbExec(
+        "UPDATE certificates SET status = 'revoked' WHERE batch_id = ? AND student_id = ? AND status = 'issued'",
+        [row.batch_id, row.student_id],
+        tx,
+      );
     });
     return { ok: true };
   });
@@ -849,7 +908,20 @@ export const getBatchPaymentInfoFn = createServerFn({ method: "GET" })
 
 /** Public read of configured payment accounts (JazzCash / EasyPaisa / Bank Account). */
 export const getPaymentSettingsFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<PaymentSettings> => getPaymentSettings(),
+  async (): Promise<PaymentSettings> => {
+    const s = await getPaymentSettings();
+    return {
+      ...s,
+      jazzcashTitle: s.jazzcashEnabled ? s.jazzcashTitle : null,
+      jazzcashNumber: s.jazzcashEnabled ? s.jazzcashNumber : null,
+      easypaisaTitle: s.easypaisaEnabled ? s.easypaisaTitle : null,
+      easypaisaNumber: s.easypaisaEnabled ? s.easypaisaNumber : null,
+      bankName: s.bankEnabled ? s.bankName : null,
+      bankTitle: s.bankEnabled ? s.bankTitle : null,
+      bankAccount: s.bankEnabled ? s.bankAccount : null,
+      bankIban: s.bankEnabled ? s.bankIban : null,
+    };
+  },
 );
 
 /** Admin saves global payment accounts (JazzCash / EasyPaisa / Bank Account). */
@@ -899,7 +971,7 @@ export const getTeacherStudentsFn = createServerFn({ method: "GET" }).handler(
       studentId: r.student_id,
       studentName: r.student_name,
       studentEmail: r.student_email,
-      studentPhone: r.student_phone,
+      studentPhone: isAdmin || (r.status === "approved" && Number(r.payment_confirmed) === 1) ? r.student_phone : null,
       rollNo: r.roll_no,
       fatherName: r.father_name,
       city: r.city,
@@ -999,7 +1071,7 @@ export const applyFn = createServerFn({ method: "POST" })
           id = res.insertId;
         } catch (err) {
           if ((err as { code?: string }).code === "ER_DUP_ENTRY") {
-            throw new Error("This e-mail already has an account. Sign in and join the batch there.");
+            throw new Error("Could not complete registration with these details. If you already have an account, please sign in.");
           }
           throw err;
         }

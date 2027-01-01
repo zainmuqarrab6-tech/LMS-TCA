@@ -27,6 +27,8 @@ export function CoursesTab() {
       queryClient.invalidateQueries({ queryKey: ["open-batches"] }),
       queryClient.invalidateQueries({ queryKey: ["coming-soon-courses"] }),
       queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+      queryClient.invalidateQueries({ queryKey: ["outline"] }),
+      queryClient.invalidateQueries({ queryKey: ["lessons"] }),
     ]);
 
   const all = classes.data ?? [];
@@ -48,6 +50,13 @@ export function CoursesTab() {
 
   async function handleStatus(c: ClassGroup, nextStatus: CourseLaunchStatus) {
     if ((c.courseStatus ?? "coming_soon") === nextStatus) return;
+    if (
+      !window.confirm(
+        `Set course "${c.name}" to ${STATUS_META[nextStatus].label}?\n\nStudents enrolled: ${c.studentCount ?? 0}${c.startDate ? `\nCurrent start date: ${formatDatePK(c.startDate)}` : ""}`,
+      )
+    ) {
+      return;
+    }
     setBusyId(c.id);
     const ok = await save(
       () => setCourseStatusFn({ data: { classId: c.id, status: nextStatus } }),
@@ -213,10 +222,12 @@ export function CoursesTab() {
                       <button
                         key={opt}
                         type="button"
+                        aria-pressed={active}
+                        aria-label={`Set ${c.name} to ${STATUS_META[opt].label}`}
                         disabled={active || busyId === c.id}
                         onClick={() => void handleStatus(c, opt)}
                         className={cn(
-                          "min-h-8 cursor-pointer rounded-lg border px-3 text-xs font-bold transition disabled:cursor-default",
+                          "min-h-11 cursor-pointer rounded-lg border px-3 text-xs font-bold transition disabled:cursor-default",
                           active
                             ? STATUS_META[opt].activeCls
                             : "border-border bg-white text-slate-600 hover:bg-slate-100",

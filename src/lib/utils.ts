@@ -165,10 +165,10 @@ export function validateUploadFile(file: File, allowedExts: readonly string[]): 
   if (!allowedExts.includes(ext)) {
     return `File type ".${ext || "unknown"}" is not allowed. Accepted: ${allowedExts.join(", ").toUpperCase()}.`;
   }
-  const isImage = file.type.startsWith("image/");
-  const maxRaw = isImage ? 15 * 1024 * 1024 : 4 * 1024 * 1024;
+  const isShrinkableImage = file.type.startsWith("image/") && !/heic|heif/i.test(file.type) && ext !== "heic";
+  const maxRaw = isShrinkableImage ? 15 * 1024 * 1024 : 4 * 1024 * 1024;
   if (file.size > maxRaw) {
-    return isImage
+    return isShrinkableImage
       ? `Image is too large (${formatFileSize(file.size)}). Max 15 MB before compression.`
       : `File is too large (${formatFileSize(file.size)}). The limit is 4 MB.`;
   }
@@ -212,18 +212,19 @@ export async function shrinkImage(file: File, maxDim = 1600): Promise<File> {
   }
 }
 
-/** Reads a chosen file for upload, shrinking large images automatically. */
-export async function readFile(file: File): Promise<string> {
+/** Reads a chosen file for upload, shrinking large images automatically. Returns the actual name (e.g. .jpg after shrinking). */
+export async function readFile(file: File): Promise<{ name: string; data: string }> {
   const ready = await shrinkImage(file);
   if (ready.size > 4 * 1024 * 1024) {
     throw new Error(`The file is too large (${formatFileSize(ready.size)}). The limit is 4 MB.`);
   }
-  return new Promise((resolve, reject) => {
+  const data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error("The file could not be read."));
     reader.readAsDataURL(ready);
   });
+  return { name: ready.name, data };
 }
 
 /** Saves a file that came from the server on this device. */

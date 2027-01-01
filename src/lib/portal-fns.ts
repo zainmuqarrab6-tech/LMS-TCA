@@ -497,7 +497,7 @@ export interface LiveVisit {
 export const joinLiveClassFn = createServerFn({ method: "POST" })
   .validator((data: { id: number }) => data)
   .handler(async ({ data }): Promise<LiveVisit> => {
-    const user = await requireUser();
+    const user = await requireRole(["admin", "teacher", "student"]);
     const live = await requireLiveClass(user, data.id);
     if (live.platform === "YouTube Live") {
       return { title: live.title, youtubeId: parseVideoSource(live.meeting_url).youtubeId, room: null };
@@ -630,6 +630,9 @@ export const createAnnouncementFn = createServerFn({ method: "POST" })
       "parents",
       "class",
     ] as const);
+    if (user.role === "teacher" && audience !== "class") {
+      throw new Error("FORBIDDEN");
+    }
     const classId = audience === "class" ? input.id(data.classId, "the class") : null;
     if (classId) await requireTaughtClass(user, classId);
     const batchId = audience === "class" && data.batchId ? input.id(data.batchId, "the batch") : null;

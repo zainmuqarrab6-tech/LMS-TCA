@@ -238,7 +238,7 @@ function ApplyPage() {
     let result: { batchId: number; mustPay: boolean; applicationNo: string; paymentSubmitted: boolean } | null = null;
     await save(
       async () => {
-        const proofData = form.payNow && proof ? await readFile(proof) : null;
+        const proofUpload = form.payNow && proof ? await readFile(proof) : null;
         if (isLoggedInStudent) {
           result = await enrollExistingStudentFn({
             data: {
@@ -254,8 +254,8 @@ function ApplyPage() {
               payNow: mustPay && form.payNow,
               paymentMethod: form.paymentMethod,
               transactionId: form.transactionId,
-              proofFileName: proof?.name ?? null,
-              proofFileData: proofData,
+              proofFileName: proofUpload?.name ?? null,
+              proofFileData: proofUpload?.data ?? null,
             },
           });
         } else {
@@ -277,8 +277,8 @@ function ApplyPage() {
               payNow: mustPay && form.payNow,
               paymentMethod: form.paymentMethod,
               transactionId: form.transactionId,
-              proofFileName: proof?.name ?? null,
-              proofFileData: proofData,
+              proofFileName: proofUpload?.name ?? null,
+              proofFileData: proofUpload?.data ?? null,
               website: form.website,
             },
           });
@@ -440,7 +440,9 @@ function ApplyPage() {
                               </span>
                               {b.hasStarted ? (
                                 <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                                  Open Now — Start Immediately
+                                  {b.feeAmount > 0
+                                    ? "Open Now — starts after fee confirmation"
+                                    : "Open Now — Start Immediately"}
                                 </span>
                               ) : (
                                 <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-bold text-academy-royal">
@@ -796,12 +798,22 @@ function ApplyPage() {
                           </Field>
                           <Field label="Transaction ID *">
                             <input
+                              id="apply-transactionId"
                               required={form.payNow}
                               maxLength={120}
                               className={inputCls}
+                              aria-invalid={Boolean(fieldErrors["transactionId"])}
                               value={form.transactionId}
-                              onChange={(e) => set("transactionId", e.target.value)}
+                              onChange={(e) => {
+                                set("transactionId", e.target.value);
+                                setFieldErrors((fe) => ({ ...fe, transactionId: "" }));
+                              }}
                             />
+                            {fieldErrors["transactionId"] && (
+                              <p role="alert" className="text-xs font-semibold text-rose-700">
+                                {fieldErrors["transactionId"]}
+                              </p>
+                            )}
                           </Field>
                         </div>
                         <div className="space-y-1.5">
@@ -847,20 +859,32 @@ function ApplyPage() {
                   </div>
                 )}
 
-                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-white p-3 text-xs leading-relaxed text-slate-700">
-                  <input
-                    required
-                    type="checkbox"
-                    className="mt-0.5 size-4 shrink-0"
-                    checked={form.declared}
-                    onChange={(e) => set("declared", e.target.checked)}
-                  />
-                  <span>
-                    I confirm that the provided information is accurate. I understand that my LMS account will activate
-                    immediately, and batch lectures/content will only unlock after fee payment confirmation by The
-                    Century Academy office.
-                  </span>
-                </label>
+                <div className="space-y-1">
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-white p-3 text-xs leading-relaxed text-slate-700">
+                    <input
+                      id="apply-declared"
+                      required
+                      type="checkbox"
+                      className="mt-0.5 size-4 shrink-0"
+                      aria-invalid={Boolean(fieldErrors["declared"])}
+                      checked={form.declared}
+                      onChange={(e) => {
+                        set("declared", e.target.checked);
+                        setFieldErrors((fe) => ({ ...fe, declared: "" }));
+                      }}
+                    />
+                    <span>
+                      I confirm that the provided information is accurate. I understand that my LMS account will activate
+                      immediately, and batch lectures/content will only unlock after fee payment confirmation by The
+                      Century Academy office.
+                    </span>
+                  </label>
+                  {fieldErrors["declared"] && (
+                    <p role="alert" className="text-xs font-semibold text-rose-700">
+                      {fieldErrors["declared"]}
+                    </p>
+                  )}
+                </div>
 
                 <div className="hidden" aria-hidden="true">
                   <input
