@@ -84,6 +84,51 @@ function DashboardPage() {
         </div>
       </div>
 
+      {/* Continue Where You Left Off (Student) */}
+      {user.role === "student" && data?.continueLearning && (() => {
+        const cl = data.continueLearning;
+        const pct = cl.totalOpenCount > 0 ? Math.round((cl.completedCount / cl.totalOpenCount) * 100) : 0;
+        const mins = Math.floor(cl.positionSeconds / 60);
+        const secs = String(cl.positionSeconds % 60).padStart(2, "0");
+        return (
+          <section className="lms-card border-l-4 border-l-academy-gold p-4 sm:p-6">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1 space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-academy-royal">
+                  Continue Where You Left Off • {cl.courseName} • {cl.weekLabel}
+                </p>
+                <h2 className="break-words font-display text-lg font-bold text-academy-navy sm:text-xl">
+                  {cl.lessonTitle}
+                </h2>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span>
+                    {cl.completedCount} of {cl.totalOpenCount} open lessons completed ({pct}%)
+                  </span>
+                  {cl.positionSeconds > 3 && (
+                    <span className="font-semibold text-academy-royal">
+                      Saved at {mins}:{secs}
+                    </span>
+                  )}
+                </div>
+                <div className="h-2 w-full max-w-md overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+              <Link
+                to="/courses"
+                search={{ subject: cl.subjectId, lesson: cl.lessonId }}
+                className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl bg-academy-navy px-5 text-sm font-bold text-white transition hover:bg-academy-navy-light"
+              >
+                {cl.positionSeconds > 3 ? `Resume at ${mins}:${secs}` : "Start Lesson"}
+              </Link>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* Admin Control Center Summary */}
       {user.role === "admin" && data?.adminStats && (
         <section className="lms-card space-y-4 p-4 sm:p-6">

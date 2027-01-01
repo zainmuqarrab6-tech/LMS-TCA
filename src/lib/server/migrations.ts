@@ -192,4 +192,34 @@ export async function applySchemaMigrations(conn: mysql.PoolConnection): Promise
     `);
     await markApplied(conn, "006_rate_limits");
   }
+
+  // 007: Reliable lesson progress & resume + self-service password resets
+  if (!(await isApplied(conn, "007_progress_and_resets"))) {
+    const lpCols: [string, string][] = [
+      ["position_seconds", "INT NOT NULL DEFAULT 0"],
+      ["watched_seconds", "INT NOT NULL DEFAULT 0"],
+      ["duration_seconds", "INT NOT NULL DEFAULT 0"],
+      ["updated_at", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"],
+    ];
+    for (const [col, def] of lpCols) {
+      if (!(await hasColumn(conn, "lesson_progress", col))) {
+        await conn.query(`ALTER TABLE lesson_progress ADD COLUMN ${col} ${def}`);
+      }
+    }
+    await conn.query("ALTER TABLE lesson_progress MODIFY COLUMN watch_percent INT NOT NULL DEFAULT 0");
+    await conn.query("ALTER TABLE lesson_progress MODIFY COLUMN completed_at DATETIME NULL");
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS password_resets (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        code_hash VARCHAR(64) NOT NULL,
+        expires_at DATETIME NOT NULL,
+        tries INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_pr_user (user_id),
+        CONSTRAINT fk_pr_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await markApplied(conn, "007_progress_and_resets");
+  }
 }

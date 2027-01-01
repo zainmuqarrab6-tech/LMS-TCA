@@ -216,6 +216,9 @@ export interface LessonItem {
   sortOrder: number;
   completed?: boolean;
   watchPercent?: number;
+  positionSeconds?: number;
+  watchedSeconds?: number;
+  durationSeconds?: number;
   assignment?: LessonAssignmentSummary | null;
   createdAt: string;
 }

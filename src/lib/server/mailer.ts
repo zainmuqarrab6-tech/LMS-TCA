@@ -175,6 +175,50 @@ export async function sendFeeReceiptEmail(
 let cachedTransporter: Transporter | null = null;
 let cachedTransportKey = "";
 
+export async function sendPasswordResetCodeEmail(
+  toEmail: string,
+  name: string,
+  code: string,
+): Promise<{ sent: boolean; reason?: string }> {
+  if (!isSmtpConfigured()) {
+    return { sent: false, reason: "SMTP_NOT_CONFIGURED" };
+  }
+  const host = process.env["SMTP_HOST"]?.trim() || "smtp.hostinger.com";
+  const port = Number(process.env["SMTP_PORT"] || 465);
+  const secure = process.env["SMTP_SECURE"] ? process.env["SMTP_SECURE"] === "true" : port === 465;
+  const user = process.env["SMTP_USER"]!.trim();
+  const pass = process.env["SMTP_PASS"]!.trim();
+  const from = process.env["SMTP_FROM"]?.trim() || `The Century Academy <${user}>`;
+  try {
+    const transporter = getTransporter({ host, port, secure, user, pass });
+    await transporter.sendMail({
+      from,
+      to: toEmail,
+      subject: `Your LMS Password Reset Code: ${code}`,
+      text: [
+        `Assalam-o-Alaikum ${name},`,
+        "",
+        `Your Century Academy LMS password reset code is: ${code}`,
+        "",
+        "This code is valid for 15 minutes. If you did not request a reset, you can safely ignore this email.",
+        "",
+        `WhatsApp Support: ${ACADEMY_WHATSAPP}`,
+      ].join("\n"),
+      html: `<div style="font-family:Arial,Helvetica,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+        <h2 style="margin:0 0 8px;color:#0b2545;">Password Reset Code</h2>
+        <p style="font-size:14px;color:#334155;">Assalam-o-Alaikum <strong>${escapeHtml(name)}</strong>,</p>
+        <p style="font-size:14px;color:#334155;">Use this 6-digit code to reset your Century Academy LMS password:</p>
+        <p style="margin:20px 0;padding:14px 20px;background:#f1f5f9;border-radius:10px;text-align:center;font-size:28px;font-weight:700;letter-spacing:8px;color:#0b2545;">${escapeHtml(code)}</p>
+        <p style="font-size:12px;color:#64748b;">This code expires in <strong>15 minutes</strong>. If you did not ask for this, ignore this email.</p>
+      </div>`,
+    });
+    return { sent: true };
+  } catch (err) {
+    log("error", "mailer.passwordReset", err);
+    return { sent: false, reason: "SEND_FAILED" };
+  }
+}
+
 function getTransporter(cfg: {
   host: string;
   port: number;

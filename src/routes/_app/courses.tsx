@@ -22,19 +22,23 @@ import { LessonDiscussion } from "@/components/LessonDiscussion";
 import { ProtectedVideoPlayer } from "@/components/ProtectedVideoPlayer";
 import { SubmitWork } from "@/components/SubmitWork";
 import { Field, ListState, Modal, PageTitle, areaCls, dangerBtn, inputCls, plainBtn, primaryBtn, save } from "@/components/ui";
-import { deleteLessonFn, deleteWeekFn, getLessonsFn, getOutlineFn, getSubjectsFn, saveLessonFn, saveWeekFn, toggleLessonCompleteFn } from "@/lib/lms-fns";
+import { deleteLessonFn, deleteWeekFn, getLessonsFn, getOutlineFn, getSubjectsFn, saveLessonFn, saveLessonProgressFn, saveWeekFn, toggleLessonCompleteFn } from "@/lib/lms-fns";
 import { cn, formatDateTimePK, refreshAt } from "@/lib/utils";
 import type { CourseWeek, LessonAssignmentSummary, LessonItem, SubjectItem } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/courses")({
-  validateSearch: (search: Record<string, unknown>): { subject?: number } =>
-    Number(search["subject"]) > 0 ? { subject: Number(search["subject"]) } : {},
+  validateSearch: (search: Record<string, unknown>): { subject?: number; lesson?: number } => {
+    const out: { subject?: number; lesson?: number } = {};
+    if (Number(search["subject"]) > 0) out.subject = Number(search["subject"]);
+    if (Number(search["lesson"]) > 0) out.lesson = Number(search["lesson"]);
+    return out;
+  },
   component: CoursesPage,
 });
 
 function CoursesPage() {
   const { user } = Route.useRouteContext();
-  const { subject: initialSubject } = Route.useSearch();
+  const { subject: initialSubject, lesson: initialLesson } = Route.useSearch();
   const [subjectId, setSubjectId] = useState<number | null>(initialSubject ?? null);
   useEffect(() => {
     if (initialSubject) setSubjectId(initialSubject);
@@ -108,7 +112,7 @@ function CoursesPage() {
             })}
           </div>
           {subject.hasAccess ? (
-            <Lectures key={subject.id} subject={subject} />
+            <Lectures key={subject.id} subject={subject} initialLessonId={initialLesson} />
           ) : subject.paymentConfirmed && subject.opensAt ? (
             <>
               <div className="lms-card space-y-4 p-5 text-center sm:p-8">
@@ -488,11 +492,14 @@ function WeekDialog({
   );
 }
 
-function Lectures({ subject }: { subject: SubjectItem }) {
+function Lectures({ subject, initialLessonId }: { subject: SubjectItem; initialLessonId?: number }) {
   const { user } = Route.useRouteContext();
   const queryClient = useQueryClient();
   const canManage = user.role === "admin" || user.role === "teacher";
-  const [lessonId, setLessonId] = useState<number | null>(null);
+  const [lessonId, setLessonId] = useState<number | null>(initialLessonId ?? null);
+  useEffect(() => {
+    if (initialLessonId) setLessonId(initialLessonId);
+  }, [initialLessonId]);
   const [editing, setEditing] = useState<LessonItem | "new" | null>(null);
   const [week, setWeek] = useState<CourseWeek | "new" | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -692,12 +699,32 @@ function Lecture({
         <div className="overflow-hidden rounded-t-2xl">
           {lesson.videoProvider === "youtube" && lesson.youtubeId ? (
             <ProtectedVideoPlayer
+              key={`yt-${lesson.id}-${lesson.youtubeId}`}
               youtubeId={lesson.youtubeId}
               lessonTitle={lesson.title}
               watermarkText={watermark}
               isCompleted={Boolean(lesson.completed)}
+              initialPositionSeconds={user.role === "student" ? (lesson.positionSeconds ?? 0) : 0}
+              onSaveProgress={
+                user.role === "student"
+                  ? (p) => {
+                      void saveLessonProgressFn({
+                        data: { lessonId: lesson.id, ...p },
+                      })
+                        .then((res) => {
+                          if (res.completed && !lesson.completed) {
+                            toast.success("Lesson completed!");
+                            void onChange();
+                          }
+                        })
+                        .catch(() => {});
+                    }
+                  : undefined
+              }
               onComplete={() => {
-                if (user.role === "student" && !lesson.completed) void setDone(true, "Lecture finished.");
+                if (user.role === "student" && !lesson.completed) {
+                  void onChange();
+                }
               }}
             />
           ) : lesson.embedUrl ? (
@@ -756,18 +783,31 @@ function Lecture({
                 <p className="mt-2 whitespace-pre-line break-words text-sm text-muted-foreground">{lesson.description}</p>
               )}
             </div>
-            {user.role === "student" && (
-              <button
-                type="button"
-                disabled={busy}
-                aria-pressed={Boolean(lesson.completed)}
-                onClick={() => void setDone(!lesson.completed, lesson.completed ? "Marked as not done." : "Marked as done.")}
-                className={cn(plainBtn, "shrink-0", lesson.completed && "border-emerald-200 bg-emerald-50 text-emerald-700")}
-              >
-                {lesson.completed ? <CheckCircle2 className="size-4" /> : <Circle className="size-4" />}
-                {lesson.completed ? "Done" : "Mark as done"}
-              </button>
-            )}
+            {user.role === "student" &&
+              (lesson.videoProvider === "youtube" && lesson.youtubeId ? (
+                <span
+                  className={cn(
+                    "inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold",
+                    lesson.completed
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-border bg-slate-50 text-slate-600",
+                  )}
+                >
+                  {lesson.completed ? <CheckCircle2 className="size-4" /> : <Circle className="size-4" />}
+                  {lesson.completed ? "Completed" : `Watched ${lesson.watchPercent ?? 0}% (80% to complete)`}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={Boolean(lesson.completed)}
+                  onClick={() => void setDone(!lesson.completed, lesson.completed ? "Marked as not done." : "Marked as done.")}
+                  className={cn(plainBtn, "shrink-0", lesson.completed && "border-emerald-200 bg-emerald-50 text-emerald-700")}
+                >
+                  {lesson.completed ? <CheckCircle2 className="size-4" /> : <Circle className="size-4" />}
+                  {lesson.completed ? "Done" : "Mark as done"}
+                </button>
+              ))}
           </div>
           {lesson.notesPreviewUrl && (
             <div className="space-y-3 border-t border-border pt-4">

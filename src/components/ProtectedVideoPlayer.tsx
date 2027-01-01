@@ -58,6 +58,12 @@ interface ProtectedVideoPlayerProps {
   lessonTitle: string;
   watermarkText: string;
   isCompleted: boolean;
+  initialPositionSeconds?: number;
+  onSaveProgress?: (progress: {
+    positionSeconds: number;
+    deltaSeconds: number;
+    durationSeconds: number;
+  }) => void;
   onComplete: () => void;
 }
 
@@ -68,6 +74,8 @@ export function ProtectedVideoPlayer({
   lessonTitle,
   watermarkText,
   isCompleted,
+  initialPositionSeconds = 0,
+  onSaveProgress,
   onComplete,
 }: ProtectedVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -76,7 +84,18 @@ export function ProtectedVideoPlayer({
   const completedOnceRef = useRef<boolean>(isCompleted);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+  const onSaveProgressRef = useRef(onSaveProgress);
+  onSaveProgressRef.current = onSaveProgress;
+  const initialPosRef = useRef(initialPositionSeconds);
+  const hasResumedRef = useRef(false);
+  const pendingDeltaRef = useRef(0);
+  const lastSampleTimeRef = useRef<number | null>(null);
+  const lastFlushAtRef = useRef(0);
+  const lastKnownPosRef = useRef(initialPositionSeconds);
+  const lastKnownDurRef = useRef(0);
   const waitRef = useRef(0);
+
+  const [resumedFrom, setResumedFrom] = useState<number | null>(null);
 
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<"idle" | "playing" | "paused" | "ended">("idle");
@@ -93,6 +112,21 @@ export function ProtectedVideoPlayer({
   useEffect(() => {
     completedOnceRef.current = isCompleted;
   }, [isCompleted]);
+
+  function flushProgress(force = false) {
+    if (!onSaveProgressRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastFlushAtRef.current < 14_500) return;
+    const pos = Math.max(0, Math.round(lastKnownPosRef.current));
+    const dur = Math.max(0, Math.round(lastKnownDurRef.current));
+    const delta = Math.max(0, Math.round(pendingDeltaRef.current));
+    if (pos === 0 && delta === 0) return;
+    pendingDeltaRef.current = 0;
+    lastFlushAtRef.current = now;
+    onSaveProgressRef.current({ positionSeconds: pos, deltaSeconds: delta, durationSeconds: dur });
+  }
+  const flushRef = useRef(flushProgress);
+  flushRef.current = flushProgress;
 
   // Gently shift watermark position every 8 seconds to deter cropping/recording
   useEffect(() => {
@@ -123,8 +157,15 @@ export function ProtectedVideoPlayer({
     let cancelled = false;
     setReady(false);
     setStatus("idle");
-    setCurrentTime(0);
+    setCurrentTime(initialPositionSeconds > 0 ? initialPositionSeconds : 0);
     setDuration(0);
+    setResumedFrom(null);
+    hasResumedRef.current = false;
+    initialPosRef.current = initialPositionSeconds;
+    lastKnownPosRef.current = initialPositionSeconds;
+    lastKnownDurRef.current = 0;
+    pendingDeltaRef.current = 0;
+    lastSampleTimeRef.current = null;
 
     function mount() {
       if (cancelled || !hostRef.current || !window.YT?.Player) return;
@@ -156,7 +197,19 @@ export function ProtectedVideoPlayer({
             if (cancelled) return;
             setReady(true);
             const dur = e.target.getDuration?.() ?? 0;
-            if (dur > 0) setDuration(dur);
+            if (dur > 0) {
+              setDuration(dur);
+              lastKnownDurRef.current = dur;
+            }
+            // Auto-resume from exact spot student left off (unless very start or very end)
+            const resumeAt = initialPosRef.current;
+            if (!hasResumedRef.current && resumeAt > 3 && (dur <= 0 || resumeAt < dur - 5)) {
+              hasResumedRef.current = true;
+              e.target.seekTo(resumeAt, true);
+              setCurrentTime(resumeAt);
+              setResumedFrom(resumeAt);
+              window.setTimeout(() => setResumedFrom(null), 5000);
+            }
           },
           onStateChange: (e) => {
             if (cancelled) return;
@@ -164,16 +217,28 @@ export function ProtectedVideoPlayer({
             if (e.data === 1) {
               window.clearTimeout(waitRef.current);
               setStatus("playing");
+              const t = playerRef.current?.getCurrentTime?.() ?? 0;
               const dur = playerRef.current?.getDuration?.() ?? 0;
-              if (dur > 0) setDuration(dur);
+              lastSampleTimeRef.current = t;
+              if (dur > 0) {
+                setDuration(dur);
+                lastKnownDurRef.current = dur;
+              }
             } else if (e.data === 2) {
               setStatus("paused");
+              lastSampleTimeRef.current = null;
+              const t = playerRef.current?.getCurrentTime?.() ?? 0;
+              if (t > 0) lastKnownPosRef.current = t;
+              flushRef.current(true);
             } else if (e.data === 0) {
               setStatus("ended");
-              if (!completedOnceRef.current) {
-                completedOnceRef.current = true;
-                onCompleteRef.current();
+              lastSampleTimeRef.current = null;
+              const dur = playerRef.current?.getDuration?.() ?? lastKnownDurRef.current;
+              if (dur > 0) {
+                lastKnownPosRef.current = dur;
+                lastKnownDurRef.current = dur;
               }
+              flushRef.current(true);
             }
           },
           onError: (e) => {
@@ -210,8 +275,15 @@ export function ProtectedVideoPlayer({
       }
     }
 
+    const onVis = () => {
+      if (document.visibilityState === "hidden") flushRef.current(true);
+    };
+    document.addEventListener("visibilitychange", onVis);
+
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+      flushRef.current(true);
       window.clearTimeout(waitRef.current);
       if (playerRef.current) {
         try {
@@ -224,7 +296,7 @@ export function ProtectedVideoPlayer({
     };
   }, [youtubeId]);
 
-  // Poll playback progress while playing & auto-complete at >= 95% watched
+  // Poll playback progress while playing; count ONLY real played seconds (ignore seek jumps)
   const isSeekingRef = useRef(false);
   useEffect(() => {
     if (status !== "playing") return;
@@ -233,14 +305,24 @@ export function ProtectedVideoPlayer({
       if (!p) return;
       const t = p.getCurrentTime?.() ?? 0;
       const d = p.getDuration?.() ?? 0;
-      if (!isSeekingRef.current) setCurrentTime(t);
+      if (!isSeekingRef.current) {
+        setCurrentTime(t);
+        lastKnownPosRef.current = t;
+        const prev = lastSampleTimeRef.current;
+        if (prev !== null) {
+          const diff = t - prev;
+          // Normal playback advances ~0.5–1.0s (up to ~2x speed). Ignore seek jumps > 3s!
+          if (diff > 0 && diff <= 3) {
+            pendingDeltaRef.current += diff;
+          }
+        }
+        lastSampleTimeRef.current = t;
+      }
       if (d > 0) {
         setDuration(d);
-        if (t / d >= 0.95 && !completedOnceRef.current) {
-          completedOnceRef.current = true;
-          onCompleteRef.current();
-        }
+        lastKnownDurRef.current = d;
       }
+      flushRef.current(false);
     }, 500);
     return () => window.clearInterval(id);
   }, [status]);
@@ -268,6 +350,9 @@ export function ProtectedVideoPlayer({
     if (!p || !ready) return;
     p.seekTo(val, true);
     setCurrentTime(val);
+    lastKnownPosRef.current = val;
+    lastSampleTimeRef.current = val;
+    flushRef.current(true);
   }
 
   function toggleMute() {
@@ -394,6 +479,11 @@ export function ProtectedVideoPlayer({
         >
           {watermarkText}
         </div>
+        {resumedFrom !== null && (
+          <div className="pointer-events-none absolute left-3 top-3 z-30 rounded-lg bg-black/75 px-3 py-1.5 text-xs font-semibold text-amber-300 shadow">
+            Resumed from {formatTime(resumedFrom)}
+          </div>
+        )}
       </div>
 
       {/* Custom Century Academy Controls Bar (ZERO external branding!) */}

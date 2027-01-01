@@ -97,8 +97,12 @@ CREATE TABLE IF NOT EXISTS lesson_progress (
   id INT AUTO_INCREMENT PRIMARY KEY,
   lesson_id INT NOT NULL,
   student_id INT NOT NULL,
-  watch_percent INT NOT NULL DEFAULT 100,
-  completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  watch_percent INT NOT NULL DEFAULT 0,
+  position_seconds INT NOT NULL DEFAULT 0,
+  watched_seconds INT NOT NULL DEFAULT 0,
+  duration_seconds INT NOT NULL DEFAULT 0,
+  completed_at DATETIME NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_lesson_student (lesson_id, student_id),
   CONSTRAINT fk_lp_lesson FOREIGN KEY (lesson_id) REFERENCES lessons(id) ON DELETE CASCADE,
   CONSTRAINT fk_lp_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
@@ -381,6 +385,18 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   rate_key VARCHAR(220) PRIMARY KEY,
   hit_count INT NOT NULL DEFAULT 1,
   window_start DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Self-service password reset codes (hashed, 15 min expiry, max 5 tries)
+CREATE TABLE IF NOT EXISTS password_resets (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  code_hash VARCHAR(64) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  tries INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_pr_user (user_id),
+  CONSTRAINT fk_pr_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS payment_settings (

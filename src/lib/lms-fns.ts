@@ -446,13 +446,32 @@ export const getLessonsFn = createServerFn({ method: "GET" })
     const rows = access ? all.filter((l) => weekTimes(access, classId, l.week_no).open) : all;
     const weekNos = new Map(all.map((l) => [l.id, l.week_no]));
 
-    const progress = new Map<number, number>();
+    const progress = new Map<
+      number,
+      { watchPercent: number; positionSeconds: number; watchedSeconds: number; durationSeconds: number; completed: boolean }
+    >();
     if (user.role === "student") {
-      const watched = await dbQuery<{ lesson_id: number; watch_percent: number }>(
-        "SELECT lesson_id, watch_percent FROM lesson_progress WHERE student_id = ?",
+      const watched = await dbQuery<{
+        lesson_id: number;
+        watch_percent: number;
+        position_seconds: number;
+        watched_seconds: number;
+        duration_seconds: number;
+        completed_at: string | null;
+      }>(
+        "SELECT lesson_id, watch_percent, position_seconds, watched_seconds, duration_seconds, completed_at FROM lesson_progress WHERE student_id = ?",
         [user.id],
       );
-      for (const r of watched) progress.set(r.lesson_id, Number(r.watch_percent));
+      for (const r of watched) {
+        const pct = Number(r.watch_percent);
+        progress.set(r.lesson_id, {
+          watchPercent: pct,
+          positionSeconds: Number(r.position_seconds),
+          watchedSeconds: Number(r.watched_seconds),
+          durationSeconds: Number(r.duration_seconds),
+          completed: Boolean(r.completed_at) || pct >= 80,
+        });
+      }
     }
 
     // The task that belongs to a lecture is shown right below its video
@@ -507,8 +526,11 @@ export const getLessonsFn = createServerFn({ method: "GET" })
         notesPreviewUrl: toNotesPreviewUrl(r.notes_url),
         durationMinutes: Number(r.duration_minutes),
         sortOrder: Number(r.sort_order),
-        completed: progress.has(r.id),
-        watchPercent: progress.get(r.id) ?? 0,
+        completed: progress.get(r.id)?.completed ?? false,
+        watchPercent: progress.get(r.id)?.watchPercent ?? 0,
+        positionSeconds: progress.get(r.id)?.positionSeconds ?? 0,
+        watchedSeconds: progress.get(r.id)?.watchedSeconds ?? 0,
+        durationSeconds: progress.get(r.id)?.durationSeconds ?? 0,
         assignment: taskByLesson.get(r.id) ?? null,
         createdAt: r.created_at,
       };
@@ -546,7 +568,7 @@ export const getOutlineFn = createServerFn({ method: "GET" })
         `SELECT l.id, l.week_id, l.title, l.chapter_title, l.duration_minutes,
                 (l.video_url IS NOT NULL AND TRIM(l.video_url) != '') AS has_video,
                 (l.notes_url IS NOT NULL AND TRIM(l.notes_url) != '') AS has_notes,
-                EXISTS (SELECT 1 FROM lesson_progress p WHERE p.lesson_id = l.id AND p.student_id = ?) AS done
+                EXISTS (SELECT 1 FROM lesson_progress p WHERE p.lesson_id = l.id AND p.student_id = ? AND (p.completed_at IS NOT NULL OR p.watch_percent >= 80)) AS done
          FROM lessons l WHERE l.subject_id = ? ORDER BY l.sort_order, l.id`,
         [me, subjectId],
       ),
@@ -757,18 +779,84 @@ export const deleteLessonFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+/** Saves exact playback position (for auto-resume) and real watched seconds (auto-completes at >= 80%). */
+export const saveLessonProgressFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      lessonId: number;
+      positionSeconds: number;
+      deltaSeconds: number;
+      durationSeconds: number;
+    }) => data,
+  )
+  .handler(
+    async ({
+      data,
+    }): Promise<{ ok: true; watchPercent: number; completed: boolean; positionSeconds: number }> => {
+      const user = await requireRole(["student"]);
+      const lessonId = input.id(data.lessonId, "the lecture");
+      const [lesson] = await dbQuery<{ subject_id: number; week_id: number | null }>(
+        "SELECT subject_id, week_id FROM lessons WHERE id = ?",
+        [lessonId],
+      );
+      if (!lesson) throw new Error("This lecture was not found.");
+      await requireOpenSubject(user.id, lesson.subject_id, lesson.week_id);
+
+      const dur = Math.max(0, Math.min(86_400, Math.round(Number(data.durationSeconds) || 0)));
+      const rawPos = Math.max(0, Math.min(86_400, Math.round(Number(data.positionSeconds) || 0)));
+      const pos = dur > 0 ? Math.min(rawPos, dur) : rawPos;
+      // Clamp real played time per flush so seeking/spoofing cannot jump straight to 100%
+      const delta = Math.max(0, Math.min(45, Math.round(Number(data.deltaSeconds) || 0)));
+
+      const [existing] = await dbQuery<{
+        watched_seconds: number;
+        duration_seconds: number;
+        completed_at: string | null;
+      }>(
+        "SELECT watched_seconds, duration_seconds, completed_at FROM lesson_progress WHERE lesson_id = ? AND student_id = ? LIMIT 1",
+        [lessonId, user.id],
+      );
+
+      const nextDur = dur > 0 ? dur : Number(existing?.duration_seconds ?? 0);
+      const rawWatched = Number(existing?.watched_seconds ?? 0) + delta;
+      const nextWatched = nextDur > 0 ? Math.min(rawWatched, nextDur) : rawWatched;
+      const nextPct = nextDur > 0 ? Math.min(100, Math.round((nextWatched / nextDur) * 100)) : 0;
+      const alreadyDone = Boolean(existing?.completed_at);
+      const nowDone = alreadyDone || nextPct >= 80;
+
+      await dbExec(
+        `INSERT INTO lesson_progress (lesson_id, student_id, watch_percent, position_seconds, watched_seconds, duration_seconds, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ${nowDone ? "NOW()" : "NULL"})
+         ON DUPLICATE KEY UPDATE
+           watch_percent = GREATEST(watch_percent, VALUES(watch_percent)),
+           position_seconds = VALUES(position_seconds),
+           watched_seconds = VALUES(watched_seconds),
+           duration_seconds = IF(VALUES(duration_seconds) > 0, VALUES(duration_seconds), duration_seconds),
+           completed_at = COALESCE(completed_at, VALUES(completed_at))`,
+        [lessonId, user.id, nextPct, pos, nextWatched, nextDur],
+      );
+      return { ok: true, watchPercent: nextPct, completed: nowDone, positionSeconds: pos };
+    },
+  );
+
 export const toggleLessonCompleteFn = createServerFn({ method: "POST" })
   .validator((data: { lessonId: number; completed: boolean }) => data)
   .handler(async ({ data }) => {
     const user = await requireRole(["student"]);
     const lessonId = input.id(data.lessonId, "the lecture");
-    const [lesson] = await dbQuery<{ subject_id: number; week_id: number | null }>("SELECT subject_id, week_id FROM lessons WHERE id = ?", [lessonId]);
+    const [lesson] = await dbQuery<{ subject_id: number; week_id: number | null; video_url: string | null }>(
+      "SELECT subject_id, week_id, video_url FROM lessons WHERE id = ?",
+      [lessonId],
+    );
     if (!lesson) throw new Error("This lecture was not found.");
     await requireOpenSubject(user.id, lesson.subject_id, lesson.week_id);
+    if (lesson.video_url && lesson.video_url.trim()) {
+      throw new Error("Watch at least 80% of this video lesson to complete it.");
+    }
     if (data.completed) {
       await dbExec(
-        `INSERT INTO lesson_progress (lesson_id, student_id, watch_percent) VALUES (?, ?, 100)
-         ON DUPLICATE KEY UPDATE watch_percent = 100`,
+        `INSERT INTO lesson_progress (lesson_id, student_id, watch_percent, completed_at) VALUES (?, ?, 100, NOW())
+         ON DUPLICATE KEY UPDATE watch_percent = 100, completed_at = COALESCE(completed_at, NOW())`,
         [lessonId, user.id],
       );
     } else {

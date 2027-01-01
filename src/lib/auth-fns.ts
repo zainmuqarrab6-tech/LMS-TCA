@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import * as input from "./input";
@@ -17,6 +18,7 @@ import {
 import { countOnceDb, forgetDb, tooOftenDb } from "./server/limits";
 import { announcementScope } from "./server/announcements";
 import { log } from "./server/logger";
+import { sendPasswordResetCodeEmail } from "./server/mailer";
 
 export const getCurrentUserFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<SessionUser | null> => {
@@ -99,6 +101,106 @@ export const changeMyPasswordFn = createServerFn({ method: "POST" })
     await dbExec("UPDATE users SET password_hash = ? WHERE id = ?", [hash, user.id]);
     setSessionCookie(user.id, hash);
     return { ok: true };
+  });
+
+function hashResetCode(userId: number, code: string): string {
+  return crypto.createHash("sha256").update(`${userId}:${code.trim()}`).digest("hex");
+}
+
+function requestClientIp(): string {
+  const forwarded = (getRequestHeader("x-forwarded-for") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return forwarded[forwarded.length - 1] || (getRequestHeader("x-real-ip") || "").trim() || "unknown";
+}
+
+/** Sends a 6-digit password reset code (15 min expiry, rate-limited, neutral response). */
+export const requestPasswordResetFn = createServerFn({ method: "POST" })
+  .validator((data: { email: string }) => data)
+  .handler(async ({ data }): Promise<{ ok: true; message: string }> => {
+    const email = String(data.email || "").trim().toLowerCase().slice(0, 160);
+    const neutral = {
+      ok: true as const,
+      message: "If an active account matches that email, we have sent a 6-digit reset code. Please check your inbox and spam folder.",
+    };
+    if (!email || !email.includes("@")) return neutral;
+
+    const ipKey = `pwreset-ip|${requestClientIp()}`;
+    const mailKey = `pwreset-email|${email}`;
+    if ((await tooOftenDb(ipKey, 10)) || (await tooOftenDb(mailKey, 5))) {
+      throw new Error("Too many reset requests. Please wait 15 minutes and try again.");
+    }
+    await countOnceDb(ipKey);
+    await countOnceDb(mailKey);
+
+    const [user] = await dbQuery<{ id: number; name: string; is_active: number }>(
+      "SELECT id, name, is_active FROM users WHERE email = ? LIMIT 1",
+      [email],
+    );
+    if (!user || !user.is_active) return neutral;
+
+    const code = String(crypto.randomInt(100_000, 1_000_000));
+    const codeHash = hashResetCode(user.id, code);
+    await dbExec("DELETE FROM password_resets WHERE user_id = ?", [user.id]);
+    await dbExec(
+      "INSERT INTO password_resets (user_id, code_hash, expires_at, tries) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE), 0)",
+      [user.id, codeHash],
+    );
+    await sendPasswordResetCodeEmail(email, user.name, code);
+    return neutral;
+  });
+
+/** Verifies the 6-digit reset code, changes the password, signs in, and invalidates older sessions. */
+export const confirmPasswordResetFn = createServerFn({ method: "POST" })
+  .validator((data: { email: string; code: string; newPassword: string }) => data)
+  .handler(async ({ data }): Promise<{ ok: true; name: string }> => {
+    const email = String(data.email || "").trim().toLowerCase().slice(0, 160);
+    const code = String(data.code || "").replace(/\D/g, "").slice(0, 6);
+    const next = input.password(data.newPassword);
+    if (!email || code.length !== 6) {
+      throw new Error("Please enter your email and the 6-digit code.");
+    }
+
+    const ipKey = `pwreset-confirm|${requestClientIp()}`;
+    if (await tooOftenDb(ipKey, 15)) {
+      throw new Error("Too many attempts. Please wait 15 minutes and try again.");
+    }
+    await countOnceDb(ipKey);
+
+    const [user] = await dbQuery<{ id: number; name: string; is_active: number }>(
+      "SELECT id, name, is_active FROM users WHERE email = ? LIMIT 1",
+      [email],
+    );
+    if (!user || !user.is_active) {
+      throw new Error("Invalid or expired reset code.");
+    }
+
+    const [reset] = await dbQuery<{ id: number; code_hash: string; tries: number; expired: number }>(
+      `SELECT id, code_hash, tries, (expires_at < NOW()) AS expired
+       FROM password_resets WHERE user_id = ? ORDER BY id DESC LIMIT 1`,
+      [user.id],
+    );
+    if (!reset || Number(reset.expired) === 1 || Number(reset.tries) >= 5) {
+      throw new Error("This reset code has expired. Please request a new one.");
+    }
+
+    const expected = Buffer.from(reset.code_hash, "hex");
+    const actual = Buffer.from(hashResetCode(user.id, code), "hex");
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      await dbExec("UPDATE password_resets SET tries = tries + 1 WHERE id = ?", [reset.id]);
+      throw new Error("Invalid reset code. Please check the 6-digit code and try again.");
+    }
+
+    const hash = hashPassword(next);
+    await transaction(async (tx) => {
+      await dbExec("UPDATE users SET password_hash = ? WHERE id = ?", [hash, user.id], tx);
+      await dbExec("DELETE FROM password_resets WHERE user_id = ?", [user.id], tx);
+    });
+    await forgetDb(ipKey);
+    await forgetDb(`pwreset-email|${email}`);
+    setSessionCookie(user.id, hash);
+    return { ok: true, name: user.name };
   });
 
 export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(async () => {
@@ -318,9 +420,73 @@ export const getDashboardSummaryFn = createServerFn({ method: "GET" }).handler(a
     };
   }
 
+  let continueLearning: {
+    subjectId: number;
+    courseName: string;
+    weekLabel: string;
+    lessonId: number;
+    lessonTitle: string;
+    positionSeconds: number;
+    watchPercent: number;
+    completedCount: number;
+    totalOpenCount: number;
+  } | null = null;
+
+  if (user.role === "student" && access && access.open.length > 0) {
+    const openClasses = access.open;
+    const lessonRows = await dbQuery<{
+      id: number;
+      subject_id: number;
+      class_id: number;
+      course_name: string;
+      week_no: number | null;
+      chapter_title: string;
+      title: string;
+      position_seconds: number;
+      watch_percent: number;
+      completed_at: string | null;
+      updated_at: string | null;
+    }>(
+      `SELECT l.id, l.subject_id, s.class_id, s.name AS course_name, w.week_no,
+              l.chapter_title, l.title,
+              COALESCE(lp.position_seconds, 0) AS position_seconds,
+              COALESCE(lp.watch_percent, 0) AS watch_percent,
+              lp.completed_at,
+              lp.updated_at
+       FROM lessons l
+       JOIN subjects s ON s.id = l.subject_id
+       LEFT JOIN course_weeks w ON w.id = l.week_id
+       LEFT JOIN lesson_progress lp ON lp.lesson_id = l.id AND lp.student_id = ?
+       WHERE s.class_id IN (${marks(openClasses)})
+       ORDER BY l.sort_order ASC, l.id ASC`,
+      [user.id, ...openClasses],
+    );
+    const openLessons = lessonRows.filter((r) => weekTimes(access, r.class_id, r.week_no).open);
+    if (openLessons.length > 0) {
+      const done = (r: (typeof openLessons)[number]) => Boolean(r.completed_at) || Number(r.watch_percent) >= 80;
+      const completedCount = openLessons.filter(done).length;
+      const inProgress = openLessons
+        .filter((r) => !done(r) && (Number(r.position_seconds) > 0 || Number(r.watch_percent) > 0))
+        .sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")))[0];
+      const next = inProgress ?? openLessons.find((r) => !done(r)) ?? openLessons[openLessons.length - 1]!;
+      continueLearning = {
+        subjectId: next.subject_id,
+        courseName: next.course_name,
+        weekLabel: next.week_no ? `Week ${next.week_no}` : next.chapter_title,
+        lessonId: next.id,
+        lessonTitle: next.title,
+        positionSeconds: Number(next.position_seconds),
+        watchPercent: Number(next.watch_percent),
+        completedCount,
+        totalOpenCount: openLessons.length,
+      };
+    }
+  }
+
   return {
     stats: { subjects, totalStudents, pendingAssignments, openDoubts, attendancePercent, unpaidFeeTotal },
     adminStats,
+    continueLearning,
     enrollments,
     announcements: announcements.map((a) => ({
       id: a.id,
