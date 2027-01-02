@@ -14,6 +14,7 @@ import {
   getOpenBatchesFn,
   type PublicBatch,
 } from "@/lib/batch-fns";
+import { LMS_SITE, canonicalUrl } from "@/lib/site-meta";
 import { COURSE_TYPES } from "@/lib/types";
 import {
   cn,
@@ -28,7 +29,17 @@ import {
 const ALLOWED_PROOF_EXTS = ["pdf", "jpg", "jpeg", "png", "webp", "gif", "heic"] as const;
 
 export const Route = createFileRoute("/apply")({
-  head: () => ({ meta: [{ title: "Apply & Enroll: The Century Academy LMS" }] }),
+  head: () => ({
+    meta: [
+      { title: `Apply & Enroll — ${LMS_SITE.lmsName}` },
+      {
+        name: "description",
+        content:
+          "Apply and enroll online in 3-month and 6-month skill course batches at The Century Academy LMS.",
+      },
+    ],
+    links: [{ rel: "canonical", href: canonicalUrl("/apply") }],
+  }),
   component: ApplyPage,
 });
 

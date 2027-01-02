@@ -9,9 +9,19 @@ import {
   loginFn,
   requestPasswordResetFn,
 } from "@/lib/auth-fns";
+import { LMS_SITE, canonicalUrl } from "@/lib/site-meta";
 import { errorText } from "@/lib/utils";
 
 export const Route = createFileRoute("/login")({
+  head: () => ({
+    meta: [
+      { title: `${LMS_SITE.lmsName} — Sign In` },
+      { name: "description", content: LMS_SITE.description },
+      { property: "og:title", content: `${LMS_SITE.lmsName} — Sign In` },
+      { property: "og:description", content: LMS_SITE.description },
+    ],
+    links: [{ rel: "canonical", href: canonicalUrl("/login") }],
+  }),
   beforeLoad: async () => {
     const user = await getCurrentUserFn();
     if (user) {
@@ -107,9 +117,9 @@ function LoginPage() {
             <p className="text-xs uppercase tracking-[0.2em] text-amber-300 font-semibold">
               Official Digital Campus
             </p>
-            <h1 className="font-display text-2xl font-bold leading-tight">
+            <p className="font-display text-2xl font-bold leading-tight">
               The Century Academy
-            </h1>
+            </p>
             <p className="text-sm text-blue-100/80">of Science, Commerce &amp; Arts</p>
           </div>
         </div>
@@ -155,15 +165,15 @@ function LoginPage() {
               alt="The Century Academy"
               className="w-16 h-16 rounded-2xl bg-white p-1.5 shadow-md object-contain mb-3"
             />
-            <h1 className="font-display text-2xl font-bold text-academy-navy">
+            <p className="font-display text-2xl font-bold text-academy-navy">
               The Century Academy LMS
-            </h1>
+            </p>
             <p className="text-sm text-muted-foreground">Science, Commerce &amp; Arts</p>
           </div>
 
           <div className="lms-card p-5 sm:p-8 space-y-6">
             <div>
-              <h2 className="font-display text-2xl font-bold text-academy-navy">Sign in to LMS</h2>
+              <h1 className="font-display text-2xl font-bold text-academy-navy">Sign in to LMS</h1>
               <p className="text-sm text-muted-foreground mt-1">
                 Use your Academy account (Admin, Teacher, Student, or Parent).
               </p>
@@ -368,12 +378,42 @@ function LoginPage() {
               </form>
             )}
 
-            <p className="border-t border-border pt-4 text-xs text-muted-foreground">
-              New student?{" "}
-              <Link to="/apply" className="inline-flex min-h-11 items-center font-semibold text-academy-royal underline">
-                Apply for a batch
-              </Link>
-            </p>
+            <div className="border-t border-border pt-4 space-y-2.5 text-center">
+              <p className="text-xs text-muted-foreground">
+                New student?{" "}
+                <Link to="/apply" className="font-semibold text-academy-royal underline">
+                  Apply for a batch
+                </Link>
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs font-medium text-slate-600">
+                <a href={LMS_SITE.telHref} className="font-semibold text-academy-navy hover:underline">
+                  {LMS_SITE.helpline}
+                </a>
+                <a
+                  href={`mailto:${LMS_SITE.email}`}
+                  className="font-semibold text-academy-navy hover:underline"
+                >
+                  {LMS_SITE.email}
+                </a>
+              </div>
+              <nav
+                aria-label="LMS Information Links"
+                className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-500"
+              >
+                <Link to="/about" className="hover:text-academy-navy hover:underline">
+                  About
+                </Link>
+                <Link to="/contact" className="hover:text-academy-navy hover:underline">
+                  Contact
+                </Link>
+                <Link to="/terms" className="hover:text-academy-navy hover:underline">
+                  Terms &amp; Privacy
+                </Link>
+                <Link to="/apply" className="hover:text-academy-navy hover:underline">
+                  Enroll
+                </Link>
+              </nav>
+            </div>
           </div>
         </div>
       </div>
